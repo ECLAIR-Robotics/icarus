@@ -50,7 +50,8 @@ class MarsWarpEnv:
         self.substeps = round(self.control_period / self.mj_model.opt.timestep)
 
         self.ctrl = np.zeros((nworld, self.mj_model.nu), dtype=np.float32)
-        self._arm_ids = [self.mj_model.actuator(name).id for name in ARM_JOINTS]
+        self._arm_ids = [self.mj_model.actuator(
+            name).id for name in ARM_JOINTS]
         self._head_id = self.mj_model.actuator("joint_head").id
         self._forward_id = self.mj_model.actuator("base_forward").id
         self._yaw_id = self.mj_model.actuator("base_yaw").id
@@ -59,9 +60,13 @@ class MarsWarpEnv:
 
         if pole:
             self._rng = np.random.default_rng(seed)
-            self._pole_qpos, self._pole_dof = pole_lib.joint_addrs(self.mj_model, "robot_pole")
+            self._pole_qpos, self._pole_dof = pole_lib.joint_addrs(
+                self.mj_model, "robot_pole")
             self._pole_graphs: dict[bool, wp.Graph] = {}
-            self._history = np.zeros((nworld, history, pole_lib.OBS_DIM), dtype=np.float32)
+            self._history = np.zeros(
+                (nworld, history, pole_lib.OBS_DIM), dtype=np.float32)
+            self._prev_action = np.zeros(
+                (nworld, pole_lib.ACTION_DIM), dtype=np.float32)
 
         self._step_graph: wp.Graph | None = None
         self._snapshot = mujoco.MjData(self.mj_model)
@@ -76,7 +81,8 @@ class MarsWarpEnv:
             self.mj_model, self.nworld, render_rgb=True, render_depth=True, enabled_geom_groups=CAMERA_GEOM_GROUPS
         )
         for name in CAMERAS:
-            width, height = self.mj_model.cam_resolution[self.mj_model.camera(name).id]
+            width, height = self.mj_model.cam_resolution[self.mj_model.camera(
+                name).id]
             self._images[name] = (
                 wp.zeros((self.nworld, height, width), dtype=wp.vec3),
                 wp.zeros((self.nworld, height, width), dtype=float),
@@ -88,11 +94,13 @@ class MarsWarpEnv:
         self.ctrl[:] = home.ctrl
         if self.pole:
             qpos = self.data.qpos.numpy()
-            pole_lib.tilt_pole(qpos, self._pole_qpos, self._rng, np.ones(self.nworld, dtype=bool))
+            pole_lib.tilt_pole(qpos, self._pole_qpos, self._rng,
+                               np.ones(self.nworld, dtype=bool))
             self.data.qpos.assign(qpos)
         mjw.forward(self.model, self.data)
         if self.pole:
             self._history[:] = self._observe()[:, None]
+            self._prev_action[:] = 0.0
 
     def _observe(self) -> np.ndarray:
         return pole_lib.observe(self.data.qpos.numpy(), self.data.qvel.numpy(), self._pole_qpos, self._pole_dof)
@@ -102,7 +110,8 @@ class MarsWarpEnv:
         the pole axis x/y and angular velocity in the base frame. Right after a reset the
         history is the starting observation repeated."""
         self._require_pole()
-        return self._history.reshape(self.nworld, -1).copy()  # a copy: callers may wrap it without copying
+        # a copy: callers may wrap it without copying
+        return self._history.reshape(self.nworld, -1).copy()
 
     def pole_step(
         self, action: np.ndarray, sensors: bool = False
@@ -114,8 +123,10 @@ class MarsWarpEnv:
         self._require_pole()
         action = np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0)
         if action.shape != (self.nworld, pole_lib.ACTION_DIM):
-            raise ValueError(f"action must have shape ({self.nworld}, {pole_lib.ACTION_DIM}), got {action.shape}")
-        self.drive(action[:, 0] * world.MAX_BASE_LINEAR_SPEED, action[:, 1] * world.MAX_BASE_ANGULAR_SPEED)
+            raise ValueError(
+                f"action must have shape ({self.nworld}, {pole_lib.ACTION_DIM}), got {action.shape}")
+        self.drive(action[:, 0] * world.MAX_BASE_LINEAR_SPEED,
+                   action[:, 1] * world.MAX_BASE_ANGULAR_SPEED)
         self.data.ctrl.assign(self.ctrl)
         if sensors not in self._pole_graphs:
             self._pole_graphs[sensors] = self._capture_pole_step(sensors)
@@ -123,7 +134,10 @@ class MarsWarpEnv:
 
         qpos, qvel = self.data.qpos.numpy(), self.data.qvel.numpy()
         obs = pole_lib.observe(qpos, qvel, self._pole_qpos, self._pole_dof)
-        reward, done = pole_lib.score(obs)
+        # reward, done = pole_lib.score(obs, action)
+        action_change = action - self._prev_action
+        self._prev_action = action
+        reward, done = pole_lib.score(obs, action, action_change)
         self._history[:, :-1] = self._history[:, 1:]
         self._history[:, -1] = obs
         if np.any(done):
@@ -133,7 +147,9 @@ class MarsWarpEnv:
             self.data.qpos.assign(qpos)
             self.data.qvel.assign(qvel)
             # A fallen world's history belongs to the old episode: restart it from the new pole.
-            self._history[done] = pole_lib.observe(qpos, qvel, self._pole_qpos, self._pole_dof)[done][:, None]
+            self._history[done] = pole_lib.observe(
+                qpos, qvel, self._pole_qpos, self._pole_dof)[done][:, None]
+            self._prev_action[done] = 0.0
         return self.pole_observation(), reward, done
 
     def _capture_pole_step(self, sensors: bool) -> wp.Graph:
@@ -198,7 +214,8 @@ class MarsWarpEnv:
         for name, (rgb, depth) in self._images.items():
             camera_id = self.mj_model.camera(name).id
             mjw.get_rgb(self._render_context, camera_id, rgb)
-            mjw.get_depth(self._render_context, camera_id, DEPTH_SCALE_M, depth)
+            mjw.get_depth(self._render_context,
+                          camera_id, DEPTH_SCALE_M, depth)
 
     def rgb(self, camera: str) -> np.ndarray:
         """uint8 images from the last `render()`, shape (nworld, height, width, 3)."""

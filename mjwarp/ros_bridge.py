@@ -54,7 +54,13 @@ def load_policy(path: str):
         __main__.PPOConfig = PPOConfig
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     # The first layer's width is OBS_DIM * history, so the history length comes from the weights.
-    history = checkpoint["policy"]["actor.0.weight"].shape[1] // OBS_DIM
+    width = checkpoint["policy"]["actor.0.weight"].shape[1]
+    if width % OBS_DIM:
+        raise ValueError(
+            f"{path} takes {width} inputs, which is not a multiple of the current observation "
+            f"size ({OBS_DIM}): it was trained with a different observation. Retrain it with train_ppo.py."
+        )
+    history = width // OBS_DIM
     policy = CartPoleActorCritic(history=history)
     policy.load_state_dict(checkpoint["policy"])
     return policy.eval(), history

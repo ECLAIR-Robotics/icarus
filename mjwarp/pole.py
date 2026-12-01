@@ -18,8 +18,18 @@ N_SUBSTEPS = 5
 # Pole past this angle from vertical has fallen.
 _POLE_DONE = 0.5
 
+_LEAN_PENALTY = 0.8
+_LEAN_SCALE = 0.12
+
+_YAW_PENALTY = 0.5
+_SPEED_PENALTY = 0.3
+_ACTION_CHANGE_PENALTY = 0.05
+
+BASE_YAW_SCALE = 6.0
+BASE_SPEED_SCALE = 2.0
+
 # obs: pole axis x, y in the base frame (0 when upright), then its angular velocity x, y, z
-OBS_DIM = 5
+OBS_DIM = 7
 # The policy sees the last HISTORY observations (oldest first, flattened). Differences between
 # frames give the pole's angular acceleration and show how the base's recent commands have
 # been acting on it, which no single frame can.
@@ -30,7 +40,8 @@ ACTION_DIM = 2
 
 
 def add_pole(robot_spec: mujoco.MjSpec) -> None:
-    pole = robot_spec.body("base_link").add_body(name=POLE_BODY, pos=[0.0, 0.0, POLE_PIVOT_Z])
+    pole = robot_spec.body("base_link").add_body(
+        name=POLE_BODY, pos=[0.0, 0.0, POLE_PIVOT_Z])
     joint = pole.add_joint()
     joint.name = POLE_BODY
     joint.type = mujoco.mjtJoint.mjJNT_BALL
@@ -93,18 +104,40 @@ def rotate(quat: np.ndarray, vec: np.ndarray) -> np.ndarray:
 
 
 def observe(qpos: np.ndarray, qvel: np.ndarray, qadr: int, dadr: int) -> np.ndarray:
-    quat = qpos[:, qadr : qadr + 4]
+    quat = qpos[:, qadr: qadr + 4]
     axis = pole_axis(quat)
     # A ball joint's angular velocity is in the pole's own frame; express it in the base frame
     # so it lines up with the axis (and with the base's forward/turn directions).
-    omega = rotate(quat, qvel[:, dadr : dadr + 3])
+    omega = rotate(quat, qvel[:, dadr: dadr + 3])
     obs = np.empty((qpos.shape[0], OBS_DIM), dtype=np.float32)
-    obs[:, 0:2] = axis[:, 0:2]  # lean direction and size: the sign says which way to push
+    # lean direction and size: the sign says which way to push
+    obs[:, 0:2] = axis[:, 0:2]
     obs[:, 2:5] = omega
+    forward, yaw_rate = base_motion(qpos, qvel)
+    obs[:, 5] = forward / BASE_SPEED_SCALE
+    obs[:, 6] = yaw_rate / BASE_YAW_SCALE
+
     return obs
 
 
-def score(obs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def base_motion(qpos: np.ndarray, qvel: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    yaw = qpos[:, 2]
+    return np.cos(yaw) * qvel[:, 0] + np.sin(yaw) * qvel[:, 1], qvel[:, 2]
+
+
+def tilt_radians(obs: np.ndarray) -> np.ndarray:
+    return np.arcsin(np.clip(np.hypot(obs[:, 0], obs[:, 1]), 0.0, 1.0))
+
+
+def score(obs: np.ndarray, action: np.ndarray, action_change) -> tuple[np.ndarray, np.ndarray]:
     """(reward, done): 1 per step while the pole is up, 0 once it has fallen."""
-    done = np.hypot(obs[:, 0], obs[:, 1]) > np.sin(_POLE_DONE)
-    return np.where(done, np.float32(0.0), np.float32(1.0)), done
+    tilt = tilt_radians(obs)
+    done = tilt > _POLE_DONE
+    reward = (
+        1.0
+        - _LEAN_PENALTY * (1.0 - np.exp(-tilt / _LEAN_SCALE))
+        - _SPEED_PENALTY * obs[:, 5] ** 2
+        - _YAW_PENALTY * obs[:, 6] ** 2
+        - _ACTION_CHANGE_PENALTY * np.sum(action_change**2, axis=1)
+    )
+    return np.where(done, np.float32(0.0), reward.astype(np.float32)), done
