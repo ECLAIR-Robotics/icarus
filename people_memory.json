@@ -1,0 +1,35 @@
+{
+  "note": "x,y are pixels in the map image; use map-frame meters on the real robot",
+  "sightings": [
+    {
+      "x": 54,
+      "y": 82,
+      "count": 3,
+      "seen_at": 1796712415.63982
+    },
+    {
+      "x": 61,
+      "y": 122,
+      "count": 4,
+      "seen_at": 1796712416.63982
+    },
+    {
+      "x": 123,
+      "y": 140,
+      "count": 3,
+      "seen_at": 1796712417.63982
+    },
+    {
+      "x": 13,
+      "y": 142,
+      "count": 1,
+      "seen_at": 1796712418.63982
+    },
+    {
+      "x": 121,
+      "y": 148,
+      "count": 1,
+      "seen_at": 1796712419.63982
+    }
+  ]
+}
