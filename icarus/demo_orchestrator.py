@@ -329,11 +329,14 @@ class DemoOrchestrator:
         enable_ros: bool = False,
         cartpole_url: str | None = None,
         vision_rl_url: str | None = None,
+        mvp_url: str | None = None,
     ) -> None:
         self.lock = threading.Lock()
         self.vlm = VlmSlamPlannerEngine()
         self.cartpole = CartPoleSim(proxy_url=cartpole_url)
-        self.vision_rl_url = vision_rl_url.rstrip("/") if vision_rl_url else None
+        self.vision_rl_url = (vision_rl_url or "http://127.0.0.1:8081").rstrip("/")
+        self.mvp_url = (mvp_url or "http://127.0.0.1:8766").rstrip("/")
+        self._no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self.ros_connected = False
         self._ros_node = None
         self._cam_lock = threading.Lock()
@@ -680,7 +683,7 @@ class DemoOrchestrator:
                 headers={"X-Icarus": "1"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=1.5):
+            with self._no_proxy.open(req, timeout=1.5):
                 pass
             self._log("finder", f"Forwarded '{cmd}' to vision_rl_node ({self.vision_rl_url}).")
         except Exception:
@@ -967,12 +970,63 @@ def make_handler(orch: DemoOrchestrator):
             self.end_headers()
             self.wfile.write(raw)
 
+        def _proxy_http(self, target_url: str, method: str = "GET", extra_headers: dict[str, str] | None = None, stream: bool = False) -> None:
+            req = urllib.request.Request(target_url, data=(b"" if method == "POST" else None), headers=extra_headers or {}, method=method)
+            try:
+                resp = orch._no_proxy.open(req, timeout=(4.0 if stream else 2.0))
+            except urllib.error.HTTPError as err:
+                body = err.read()
+                self.send_response(err.code)
+                self.send_header("Content-Type", err.headers.get("Content-Type", "text/plain"))
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            except Exception as exc:
+                self._send_json({"ok": False, "offline": True, "error": str(exc), "target": target_url}, HTTPStatus.BAD_GATEWAY)
+                return
+
+            try:
+                self.send_response(resp.status)
+                ctype = resp.headers.get("Content-Type", "application/octet-stream")
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-store, no-cache")
+                if not stream:
+                    body = resp.read()
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.end_headers()
+                    while True:
+                        chunk = resp.read(16384)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                resp.close()
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
             if path == "/api/state":
                 self._send_json(orch.state_dict())
+                return
+            if path == "/proxy/vision_rl/status":
+                self._proxy_http(f"{orch.vision_rl_url}/status")
+                return
+            if path == "/proxy/vision_rl/frame.jpg":
+                self._proxy_http(f"{orch.vision_rl_url}/frame.jpg")
+                return
+            if path == "/proxy/mvp/status":
+                self._proxy_http(f"{orch.mvp_url}/status")
+                return
+            if path == "/proxy/mvp/video":
+                self._proxy_http(f"{orch.mvp_url}/video", stream=True)
                 return
             if path == "/api/vlm/map.png":
                 png = orch.vlm.render_annotated_png(scale=4)
@@ -1017,6 +1071,10 @@ def make_handler(orch: DemoOrchestrator):
 
         def do_POST(self) -> None:
             path = urlparse(self.path).path
+            if path in ("/proxy/vision_rl/start", "/proxy/vision_rl/dry_run", "/proxy/vision_rl/stop"):
+                cmd = path.rsplit("/", 1)[-1]
+                self._proxy_http(f"{orch.vision_rl_url}/{cmd}", method="POST", extra_headers={"X-Icarus": "1"})
+                return
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
@@ -1051,13 +1109,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=8090)
     parser.add_argument("--ros", action="store_true", help="Attach to live ROS 2 graph if available")
     parser.add_argument("--cartpole-url", default=os.environ.get("CARTPOLE_WEB_URL", ""), help="Optional live mjwarp/web_ui.py URL (e.g. http://localhost:8080)")
-    parser.add_argument("--vision-rl-url", default=os.environ.get("VISION_RL_URL", ""), help="Optional live vision_rl_node URL (e.g. http://localhost:8081)")
+    parser.add_argument("--vision-rl-url", default=os.environ.get("VISION_RL_URL", "http://127.0.0.1:8081"), help="Live vision_rl_node URL (default: http://127.0.0.1:8081)")
+    parser.add_argument("--mvp-url", default=os.environ.get("MVP_URL", "http://127.0.0.1:8766"), help="Live mvp/approach_person.py MJPEG URL (default: http://127.0.0.1:8766)")
     args, _ = parser.parse_known_args(argv)
 
     orch = DemoOrchestrator(
         enable_ros=args.ros,
         cartpole_url=args.cartpole_url or None,
         vision_rl_url=args.vision_rl_url or None,
+        mvp_url=args.mvp_url or None,
     )
     server = ThreadingHTTPServer((args.host, args.port), make_handler(orch))
     print(f"Icarus Demo Hub listening on http://{args.host}:{args.port} (ROS={args.ros}, VLM key={'set' if os.environ.get('ANTHROPIC_API_KEY') else 'not set'})")

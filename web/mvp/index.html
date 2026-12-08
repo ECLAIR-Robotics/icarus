@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ICARUS — Hardcoded Lying Detection (MVP) Debug</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #0b1120; --panel: #111827; --border: #263248;
+    --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --green: #22c55e; --amber: #f59e0b; --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 12px 20px; background: #0f172a; border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 10px; }
+  a.back { color: var(--accent); text-decoration: none; font-weight: 600; font-size: 13px; }
+  a.back:hover { text-decoration: underline; }
+  main { max-width: 1380px; margin: 0 auto; padding: 16px 20px 32px; display: grid; grid-template-columns: 1.55fr 1fr; gap: 16px; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .card h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.6px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; }
+  .cam-wrap { background: #020617; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; min-height: 380px; display: flex; align-items: center; justify-content: center; }
+  #video { width: 100%; height: auto; max-height: 660px; object-fit: contain; display: block; }
+  .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #1e293b; color: var(--muted); }
+  .badge.live { background: rgba(34,197,94,0.15); color: #86efac; border: 1px solid #166534; }
+  .badge.approach { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid #991b1b; }
+  .badge.offline { background: rgba(245,158,11,0.15); color: #fde68a; border: 1px solid #92400e; }
+  .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .kv { background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .kv .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .kv .v { font-size: 18px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .box { background: #0f172a; border-left: 3px solid var(--accent); padding: 10px 12px; border-radius: 6px; font-size: 13px; }
+  .offline-hint { background: rgba(245,158,11,0.12); border: 1px solid #92400e; color: #fde68a; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; display: none; }
+  .offline-hint code { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #7dd3fc; display: inline-block; margin-top: 4px; }
+  ol#distances { margin: 0; padding-left: 20px; font-size: 15px; font-variant-numeric: tabular-nums; }
+  ol#distances li { padding: 3px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>
+    <a class="back" href="/">&larr; Demo Hub</a>
+    <span>Hardcoded Lying Detection Debug (MVP — YOLO26s-Pose + Stereo Depth + Nav2)</span>
+  </h1>
+  <a class="back" href="/vision_rl/index.html">Switch to Vision Distress RL Debug &rarr;</a>
+</header>
+
+<main>
+  <section class="card">
+    <h2>
+      <span>Annotated YOLO26s-Pose Stream (<code>:8766/video</code>)</span>
+      <span id="stream-badge" class="badge offline">Connecting</span>
+    </h2>
+    <div class="cam-wrap">
+      <img id="video" src="/proxy/mvp/video" alt="MARS live YOLO26s-Pose lying-person stream">
+    </div>
+    <div id="offline-hint" class="offline-hint">
+      <strong>MVP detector (<code>mvp/approach_person.py</code>) is not running on port 8766.</strong><br>
+      Observation only:<br>
+      <code>~/icarus/person_detection/.venv/bin/python ~/icarus/mvp/approach_person.py --stream-host 0.0.0.0</code><br>
+      Autonomous scan &amp; approach:<br>
+      <code>~/icarus/person_detection/.venv/bin/python ~/icarus/mvp/approach_person.py --drive --stream-host 0.0.0.0</code>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>
+      <span>State Machine &amp; Stereo Depth</span>
+      <span id="state-badge" class="badge">—</span>
+    </h2>
+
+    <div class="kv-grid">
+      <div class="kv"><div class="k">Approach State</div><div class="v" id="state">—</div></div>
+      <div class="kv"><div class="k">Target Distance</div><div class="v" id="target-distance">—</div></div>
+      <div class="kv" style="grid-column:span 2"><div class="k">Target Position (odom)</div><div class="v" id="target-position">—</div></div>
+    </div>
+
+    <div class="box" id="motion-detail">Waiting for status from port 8766…</div>
+    <div class="box" id="last-motion" style="display:none;border-left-color:#22c55e"></div>
+
+    <h2>Detected Lying People (Stereo Depth)</h2>
+    <div id="depth-status" style="color:var(--muted);font-size:13px">Waiting for video…</div>
+    <ol id="distances"></ol>
+
+    <h2>Hardcoded Detection Rule</h2>
+    <div style="font-size:12.5px;color:var(--muted);line-height:1.6">
+      &bull; Model: <strong>YOLO26s-Pose</strong> (CUDA FP16)<br>
+      &bull; Lying rule: bbox <code>w &ge; 0.95 &middot; h</code>, shoulder/hip keypoints conf &ge; <code>0.35</code>, torso angle &le; <code>35&deg;</code> from horizontal<br>
+      &bull; Confirmation: 3 consistent frames within <code>0.35 m</code> &rarr; Nav2 approach to <code>0.30 m</code> stand-off (head at <code>-5&deg;</code>)
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let wasOffline = false;
+
+async function refresh() {
+  try {
+    const resp = await fetch("/proxy/mvp/status", { cache: "no-store", signal: AbortSignal.timeout(1500) });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const data = await resp.json();
+    if (data.offline) throw new Error("offline");
+
+    $("offline-hint").style.display = "none";
+    if (wasOffline) {
+      $("video").src = "/proxy/mvp/video?" + Date.now();
+      wasOffline = false;
+    }
+
+    const { live, stereo, distances_m = [], approach } = data;
+    $("stream-badge").textContent = live ? "LIVE" : "Waiting for frames";
+    $("stream-badge").className = "badge " + (live ? "live" : "offline");
+
+    if (approach) {
+      $("state").textContent = approach.state || "—";
+      $("state-badge").textContent = approach.state || "—";
+      $("state-badge").className = "badge " + (approach.state === "Approach" ? "approach" : "live");
+      $("motion-detail").textContent = approach.motion_detail || "Scanning…";
+      if (approach.last_motion) {
+        $("last-motion").style.display = "block";
+        $("last-motion").textContent = "Last motion: " + approach.last_motion;
+      } else {
+        $("last-motion").style.display = "none";
+      }
+      $("target-distance").textContent = approach.distance_m === null ? "—" : `${approach.distance_m.toFixed(2)} m`;
+      $("target-position").textContent = approach.target_xyz === null ? "—" : `${approach.target_xyz.map(v => v.toFixed(2)).join(", ")} m`;
+    }
+
+    if (!live) $("depth-status").textContent = "Waiting for a fresh video frame.";
+    else if (!stereo) $("depth-status").textContent = "Stereo depth unavailable for this source.";
+    else if (!distances_m.length) $("depth-status").textContent = "No lying people detected.";
+    else $("depth-status").textContent = `${distances_m.length} lying person(s) detected:`;
+
+    $("distances").innerHTML = distances_m.map(v => `<li>${v === null ? "Distance unavailable" : v.toFixed(2) + " m"}</li>`).join("");
+  } catch {
+    wasOffline = true;
+    $("stream-badge").textContent = "Offline (:8766)";
+    $("stream-badge").className = "badge offline";
+    $("state-badge").textContent = "Offline";
+    $("state-badge").className = "badge offline";
+    $("offline-hint").style.display = "block";
+    $("depth-status").textContent = "Stream disconnected.";
+    $("distances").innerHTML = "";
+  }
+  setTimeout(refresh, 500);
+}
+refresh();
+</script>
+</body>
+</html>

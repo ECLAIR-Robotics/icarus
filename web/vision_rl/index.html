@@ -3,51 +3,115 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Vision distress policy</title>
+<title>ICARUS — Vision Distress RL Policy Debug</title>
 <link rel="icon" href="data:,">
 <style>
-  body { margin: 0; background: #0b0b0d; color: #e7e7ea; font: 14px/1.5 system-ui, sans-serif; }
-  main { max-width: 680px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-  img { width: 100%; aspect-ratio: 4/3; background: #16161a; border-radius: 8px; }
-  button { font: inherit; font-weight: 700; padding: 14px; border: 0; border-radius: 8px; color: #fff; cursor: pointer; flex: 1; }
-  #stop { background: #c8402f; font-size: 18px; }
-  #dry { background: #6b4fa8; }
-  #start { background: #9a6a14; }
-  .row { display: flex; gap: 8px; }
-  #state { font-size: 22px; font-weight: 700; text-transform: uppercase; }
-  #state.found { color: #ff5a45; }
-  #warn { color: #f0a040; min-height: 1.5em; }
-  table { width: 100%; border-collapse: collapse; }
-  td { padding: 2px 0; border-bottom: 1px solid #222; }
-  td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
-  canvas { width: 220px; height: 220px; align-self: center; }
+  :root {
+    --bg: #0b1120; --panel: #111827; --panel-2: #1e293b; --border: #263248;
+    --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --green: #22c55e; --amber: #f59e0b; --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 12px 20px; background: #0f172a; border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 10px; }
+  a.back { color: var(--accent); text-decoration: none; font-weight: 600; font-size: 13px; }
+  a.back:hover { text-decoration: underline; }
+  main { max-width: 1360px; margin: 0 auto; padding: 16px 20px 32px; display: grid; grid-template-columns: 1.45fr 1fr; gap: 16px; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .card h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.6px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; }
+  .cam-wrap { background: #020617; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; min-height: 360px; display: flex; align-items: center; justify-content: center; position: relative; }
+  #cam { width: 100%; height: auto; max-height: 640px; object-fit: contain; display: block; }
+  .cam-legend { position: absolute; bottom: 8px; left: 10px; background: rgba(15,23,42,0.85); padding: 4px 10px; border-radius: 6px; font-size: 12px; color: #cbd5e1; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { font: inherit; font-weight: 700; padding: 12px 16px; border: 1px solid transparent; border-radius: 8px; color: #fff; cursor: pointer; flex: 1; min-width: 120px; }
+  #stop { background: #b91c1c; border-color: #ef4444; font-size: 16px; }
+  #stop:hover { background: #991b1b; }
+  #dry { background: #6d28d9; border-color: #8b5cf6; }
+  #dry:hover { background: #5b21b6; }
+  #start { background: #b45309; border-color: #f59e0b; }
+  #start:hover { background: #92400e; }
+  .status-banner { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 10px 14px; background: #0f172a; border: 1px solid var(--border); border-radius: 10px; }
+  #state { font-size: 22px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; }
+  #state.found { color: var(--red); }
+  #state.running { color: var(--green); }
+  #state.dry_run { color: #a78bfa; }
+  #state.offline { color: var(--amber); }
+  #warn { color: #fbbf24; font-weight: 600; font-size: 13px; min-height: 1.4em; }
+  .offline-hint { background: rgba(245,158,11,0.12); border: 1px solid #92400e; color: #fde68a; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; display: none; }
+  .offline-hint code { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #7dd3fc; }
+  .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .kv { background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .kv .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .kv .v { font-size: 16px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .radar-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  canvas#lidar { width: 280px; height: 280px; background: #020617; border: 1px solid var(--border); border-radius: 10px; }
 </style>
 </head>
 <body>
+<header>
+  <h1>
+    <a class="back" href="/">&larr; Demo Hub</a>
+    <span>Vision Distress RL Policy Debug (<code>vision_rl_node</code>)</span>
+  </h1>
+  <a class="back" href="/mvp/index.html">Switch to Hardcoded Lying Detection (MVP) &rarr;</a>
+</header>
+
 <main>
-  <button id="stop">STOP (space)</button>
-  <div><span id="state">connecting</span> <span id="message"></span></div>
-  <div id="warn"></div>
-  <img id="cam" alt="head camera, orange = 'person lying on the floor'">
-  <div class="row">
-    <button id="dry">Dry run (no motion)</button>
-    <button id="start">Drive</button>
-  </div>
-  <table>
-    <tr><td>forward / turn</td><td id="cmd"></td></tr>
-    <tr><td>stop held (10 = found)</td><td id="hold"></td></tr>
-    <tr><td>run time</td><td id="elapsed"></td></tr>
-    <tr><td>head pitch</td><td id="head"></td></tr>
-    <tr><td>max P(lying)</td><td id="lying"></td></tr>
-    <tr><td>encoder time</td><td id="enc"></td></tr>
-    <tr><td>speed scale / lidar stop</td><td id="safety"></td></tr>
-    <tr><td>policy</td><td id="policy"></td></tr>
-  </table>
-  <canvas id="lidar" width="440" height="440"></canvas>
+  <section class="card">
+    <h2>
+      <span>OWL-ViT Head Camera + Lying Heatmap</span>
+      <span id="policy" style="font-size:12px;color:var(--accent);text-transform:none">—</span>
+    </h2>
+    <div class="cam-wrap">
+      <img id="cam" alt="head camera, orange = 'person lying on the floor'">
+      <div class="cam-legend">Orange overlay = OWL-ViT &ldquo;person lying on the floor&rdquo; patch probability</div>
+    </div>
+    <div class="row">
+      <button id="stop">STOP (Space)</button>
+      <button id="dry">Dry Run (No Motion)</button>
+      <button id="start">Drive (Live Policy)</button>
+    </div>
+    <div id="offline-hint" class="offline-hint">
+      <strong><code>vision_rl_node</code> is not running on port 8081.</strong><br>
+      Launch on MARS with <code>icarus-demo-rl</code> (or <code>ros2 launch icarus vision_rl.launch.py</code>).
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Policy Status &amp; Telemetry</h2>
+    <div class="status-banner">
+      <span id="state" class="offline">connecting</span>
+      <span id="message" style="color:var(--muted);font-size:13px"></span>
+    </div>
+    <div id="warn"></div>
+
+    <div class="kv-grid">
+      <div class="kv"><div class="k">Cmd (Fwd / Turn)</div><div class="v" id="cmd">—</div></div>
+      <div class="kv"><div class="k">Stop Hold (10 = Found)</div><div class="v" id="hold">—</div></div>
+      <div class="kv"><div class="k">Max P(lying)</div><div class="v" id="lying">—</div></div>
+      <div class="kv"><div class="k">Head Pitch</div><div class="v" id="head">—</div></div>
+      <div class="kv"><div class="k">Encoder Latency</div><div class="v" id="enc">—</div></div>
+      <div class="kv"><div class="k">Run Time</div><div class="v" id="elapsed">—</div></div>
+      <div class="kv" style="grid-column:span 2"><div class="k">Safety (Speed Scale / Lidar Stop)</div><div class="v" id="safety">—</div></div>
+    </div>
+
+    <h2>40-Bin Lidar Safety Radar</h2>
+    <div class="radar-wrap">
+      <canvas id="lidar" width="440" height="440"></canvas>
+      <div style="font-size:12px;color:var(--muted)">Rings: 1m · 2m · 3m · 4m &nbsp;|&nbsp; <span style="color:#ef4444">Red</span> = inside safety stop range</div>
+    </div>
+  </section>
 </main>
+
 <script>
 const $ = (id) => document.getElementById(id);
-const post = (c) => fetch("/" + c, { method: "POST", headers: { "X-Icarus": "1" } });
+// Works both when served directly by vision_rl_node (:8081) AND via Demo Hub proxy (/vision_rl/index.html on :8090)
+const API_BASE = location.pathname.startsWith("/vision_rl") ? "/proxy/vision_rl" : "";
+const post = (c) => fetch(`${API_BASE}/${c}`, { method: "POST", headers: { "X-Icarus": "1" } });
 let audio = null, last = "";
 const arm = () => { audio ||= new AudioContext(); audio.resume(); };
 $("stop").onclick = () => post("stop");
@@ -68,45 +132,64 @@ function beep() {
 function drawLidar(bins, stop) {
   const c = $("lidar").getContext("2d");
   c.clearRect(0, 0, 440, 440);
+  // Range rings (1m..4m)
+  [1, 2, 3, 4].forEach(m => {
+    c.strokeStyle = "#1e293b";
+    c.lineWidth = 1.5;
+    c.beginPath(); c.arc(220, 220, m * 52, 0, Math.PI * 2); c.stroke();
+  });
+  // Safety stop ring
+  if (stop > 0) {
+    c.strokeStyle = "rgba(239,68,68,0.6)";
+    c.lineWidth = 2;
+    c.beginPath(); c.arc(220, 220, stop * 52, 0, Math.PI * 2); c.stroke();
+  }
   const step = 2 * Math.PI / bins.length;
   bins.forEach((d, i) => {
     const a = -Math.PI + (i + 0.5) * step;  // 0 = forward (up), CCW = left
     const r = Math.min(d, 4) * 52;
-    c.fillStyle = d < stop ? "#d96a5a" : "#5fb8a3";
-    c.beginPath(); c.arc(220 - r * Math.sin(a), 220 - r * Math.cos(a), 4, 0, 7); c.fill();
+    c.fillStyle = d < stop ? "#ef4444" : "#38bdf8";
+    c.beginPath(); c.arc(220 - r * Math.sin(a), 220 - r * Math.cos(a), 5, 0, Math.PI * 2); c.fill();
   });
-  c.fillStyle = "#fff"; c.beginPath(); c.arc(220, 220, 10, 0, 7); c.fill();
-  c.fillRect(218, 200, 4, 14);
+  c.fillStyle = "#f8fafc"; c.beginPath(); c.arc(220, 220, 10, 0, Math.PI * 2); c.fill();
+  c.fillRect(218, 198, 4, 16);
 }
 
 async function poll() {
   try {
-    const s = await (await fetch("/status", { signal: AbortSignal.timeout(1500) })).json();
+    const resp = await fetch(`${API_BASE}/status`, { signal: AbortSignal.timeout(1500), cache: "no-store" });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const s = await resp.json();
+    if (s.offline) throw new Error("offline");
+    $("offline-hint").style.display = "none";
     $("state").textContent = s.state;
     $("state").className = s.state;
-    $("message").textContent = s.message;
-    $("warn").textContent = (s.holding.length ? s.holding : s.problems).join(" · ");
+    $("message").textContent = s.message || "";
+    $("warn").textContent = (s.holding && s.holding.length ? s.holding : (s.problems || [])).join(" · ");
     $("cmd").textContent = `${s.cmd[0]} m/s, ${s.cmd[1]} rad/s`;
-    $("hold").textContent = s.hold;
+    $("hold").textContent = `${s.hold} / 10`;
     $("elapsed").textContent = s.elapsed ?? "—";
     $("head").textContent = s.head === null ? "—" : s.head + "°";
     $("lying").textContent = s.max_lying ?? "—";
     $("enc").textContent = s.encode_ms + " ms";
-    $("safety").textContent = `${s.speed_scale} / ${s.safety_stop_range} m`;
-    $("policy").textContent = s.policy;
-    drawLidar(s.bins_m, s.safety_stop_range);
+    $("safety").textContent = `${s.speed_scale}× / ${s.safety_stop_range} m`;
+    $("policy").textContent = s.policy || "model_4050";
+    if (Array.isArray(s.bins_m)) drawLidar(s.bins_m, s.safety_stop_range);
     if (s.state === "found" && last !== "found") beep();
     last = s.state;
   } catch {
-    $("state").textContent = "no connection";
+    $("state").textContent = "offline";
+    $("state").className = "offline";
+    $("offline-hint").style.display = "block";
   }
-  setTimeout(poll, 200);
+  setTimeout(poll, 250);
 }
+
 function frame() {
   const img = new Image();
-  img.onload = () => { $("cam").src = img.src; setTimeout(frame, 300); };
-  img.onerror = () => setTimeout(frame, 1000);
-  img.src = "/frame.jpg?" + Date.now();
+  img.onload = () => { $("cam").src = img.src; setTimeout(frame, 250); };
+  img.onerror = () => setTimeout(frame, 1200);
+  img.src = `${API_BASE}/frame.jpg?` + Date.now();
 }
 poll(); frame();
 </script>
