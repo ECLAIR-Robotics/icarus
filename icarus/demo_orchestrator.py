@@ -21,6 +21,7 @@ Run as a ROS 2 node:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import os
@@ -33,9 +34,10 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import numpy as np
+from PIL import Image, ImageDraw
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -334,6 +336,8 @@ class DemoOrchestrator:
         self.vision_rl_url = vision_rl_url.rstrip("/") if vision_rl_url else None
         self.ros_connected = False
         self._ros_node = None
+        self._cam_lock = threading.Lock()
+        self._cam_frames: dict[str, tuple[bytes, float]] = {}  # source -> (jpeg_bytes, timestamp)
 
         # SLAM / Nav state
         self.slam_status = "active (sim)"
@@ -394,7 +398,8 @@ class DemoOrchestrator:
             from geometry_msgs.msg import PoseStamped, Twist
             from nav_msgs.msg import OccupancyGrid
             from rclpy.node import Node
-            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+            from sensor_msgs.msg import CompressedImage, Image as RosImage
             from std_msgs.msg import Float32MultiArray, Int32, String
         except ImportError:
             self._log("ros", "rclpy not available — running in interactive browser simulation mode.")
@@ -411,6 +416,24 @@ class DemoOrchestrator:
                 self.create_subscription(String, "/nav/current_mode", self._on_nav_mode, 10)
                 self.create_subscription(String, "/icarus/distress/detections", self._on_distress, 10)
                 self.create_subscription(Float32MultiArray, "/icarus/distress/prior", self._on_prior, 10)
+                self.create_subscription(
+                    CompressedImage,
+                    "/mars/main_camera/left/image_rect_color/compressed",
+                    self._on_cam_compressed,
+                    qos_profile_sensor_data,
+                )
+                self.create_subscription(
+                    RosImage,
+                    "/icarus/distress/debug_image",
+                    self._on_distress_img,
+                    qos_profile_sensor_data,
+                )
+                self.create_subscription(
+                    RosImage,
+                    "/mars/main_camera/left/image_rect",
+                    self._on_cam_raw,
+                    qos_profile_sensor_data,
+                )
 
                 self.goal_pub = self.create_publisher(PoseStamped, "/goal_pose", 10)
                 self.teleop_pub = self.create_publisher(Twist, "/cmd_vel_teleop", 10)
@@ -447,6 +470,46 @@ class DemoOrchestrator:
                     vals = list(msg.data)[:16]
                     orch.prior_bins = [round(float(v), 3) for v in vals] + [0.0] * max(0, 16 - len(vals))
 
+            def _on_cam_compressed(self, msg: CompressedImage) -> None:
+                if msg.data:
+                    orch._store_camera_frame("rgb", bytes(msg.data))
+
+            def _encode_ros_image(self, msg: RosImage) -> bytes | None:
+                try:
+                    h, w = int(msg.height), int(msg.width)
+                    enc = msg.encoding.lower()
+                    raw = np.frombuffer(msg.data, dtype=np.uint8)
+                    if enc in ("mono8", "8uc1"):
+                        img = Image.fromarray(raw.reshape(h, w), mode="L").convert("RGB")
+                    elif enc in ("rgb8",):
+                        img = Image.fromarray(raw.reshape(h, w, 3), mode="RGB")
+                    elif enc in ("bgr8",):
+                        img = Image.fromarray(raw.reshape(h, w, 3)[:, :, ::-1], mode="RGB")
+                    else:
+                        return None
+                    if w > 640:
+                        img = img.resize((640, int(h * 640 / w)), Image.Resampling.BILINEAR)
+                    buf = io.BytesIO()
+                    img.save(buf, format="JPEG", quality=75)
+                    return buf.getvalue()
+                except Exception:
+                    return None
+
+            def _on_distress_img(self, msg: RosImage) -> None:
+                jpg = self._encode_ros_image(msg)
+                if jpg:
+                    orch._store_camera_frame("distress", jpg)
+
+            def _on_cam_raw(self, msg: RosImage) -> None:
+                # Only encode mono8 raw fallback if compressed color hasn't arrived recently
+                with orch._cam_lock:
+                    rgb = orch._cam_frames.get("rgb")
+                    if rgb and (time.monotonic() - rgb[1]) < 2.0:
+                        return
+                jpg = self._encode_ros_image(msg)
+                if jpg:
+                    orch._store_camera_frame("mono", jpg)
+
             def send_goal(self, x: float, y: float, yaw: float = 0.0) -> None:
                 p = PoseStamped()
                 p.header.frame_id = "map"
@@ -482,6 +545,58 @@ class DemoOrchestrator:
         threading.Thread(target=spin_ros, daemon=True).start()
 
     # ---- Commands from Browser UI ----
+
+    def _store_camera_frame(self, source: str, jpeg_bytes: bytes) -> None:
+        with self._cam_lock:
+            self._cam_frames[source] = (jpeg_bytes, time.monotonic())
+
+    def get_camera_jpeg(self, source: str = "auto") -> bytes:
+        """Return latest camera JPEG (from ROS 2 camera, distress overlay, vision_rl :8081, or sim placeholder)."""
+        now = time.monotonic()
+        if source == "vision_rl" and self.vision_rl_url:
+            try:
+                with urllib.request.urlopen(f"{self.vision_rl_url}/frame.jpg", timeout=0.6) as resp:
+                    return resp.read()
+            except Exception:
+                pass
+
+        with self._cam_lock:
+            order = (
+                ["distress", "rgb", "mono"]
+                if source == "auto"
+                else ([source, "rgb", "mono"] if source != "rgb" else ["rgb", "mono"])
+            )
+            for key in order:
+                item = self._cam_frames.get(key)
+                if item and (now - item[1]) < 5.0:
+                    return item[0]
+
+        if source == "auto" and self.vision_rl_url:
+            try:
+                with urllib.request.urlopen(f"{self.vision_rl_url}/frame.jpg", timeout=0.4) as resp:
+                    return resp.read()
+            except Exception:
+                pass
+
+        return self._render_placeholder_camera_jpeg()
+
+    def _render_placeholder_camera_jpeg(self) -> bytes:
+        img = Image.new("RGB", (640, 360), (15, 23, 42))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((16, 16, 624, 344), outline=(51, 65, 85), width=2)
+        status = "ROS 2 CONNECTED — WAITING FOR /mars/main_camera/left" if self.ros_connected else "SIM MODE — LIVE CAMERA AVAILABLE ON MARS ROBOT"
+        draw.text((34, 34), "ICARUS HEAD CAMERA STREAM", fill=(56, 189, 248))
+        draw.text((34, 62), status, fill=(148, 163, 184))
+        with self.lock:
+            draw.text((34, 96), f"Finder: {self.finder_mode} | Head: {self.head_angle_deg} deg | Mission: {self.mission_state}", fill=(226, 232, 240))
+            if self.detections:
+                d = self.detections[0]
+                draw.rectangle((210, 150, 430, 290), outline=(239, 68, 68), width=3)
+                draw.text((220, 158), f"{d['label']} ({d['score']}, {d['distance_m']}m)", fill=(248, 113, 113))
+        draw.text((34, 316), time.strftime("%Y-%m-%d %H:%M:%S"), fill=(100, 116, 139))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=75)
+        return buf.getvalue()
 
     def handle_slam_goal(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
@@ -853,7 +968,9 @@ def make_handler(orch: DemoOrchestrator):
             self.wfile.write(raw)
 
         def do_GET(self) -> None:
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
             if path == "/api/state":
                 self._send_json(orch.state_dict())
                 return
@@ -866,6 +983,36 @@ def make_handler(orch: DemoOrchestrator):
                 self.end_headers()
                 self.wfile.write(png)
                 return
+            if path == "/api/camera/frame.jpg":
+                src = qs.get("source", ["auto"])[0]
+                jpg = orch.get_camera_jpeg(src)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(jpg)))
+                self.end_headers()
+                self.wfile.write(jpg)
+                return
+            if path == "/api/camera/stream.mjpg":
+                src = qs.get("source", ["auto"])[0]
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store, no-cache")
+                self.end_headers()
+                try:
+                    while True:
+                        jpg = orch.get_camera_jpeg(src)
+                        self.wfile.write(
+                            b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                            + str(len(jpg)).encode("ascii")
+                            + b"\r\n\r\n"
+                            + jpg
+                            + b"\r\n"
+                        )
+                        self.wfile.flush()
+                        time.sleep(0.12)  # ~8 fps, light on Jetson & Cloudflare
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return
             super().do_GET()
 
         def do_POST(self) -> None:
