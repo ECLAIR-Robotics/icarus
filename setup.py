@@ -18,6 +18,10 @@ setup(
         (os.path.join('share', package_name, 'rl_nav'), ['skills/rl_nav_utils.py']),
         (os.path.join('share', package_name, 'rl_nav', 'rl_nav_policy'), glob('skills/rl_nav_policy/*')),
         (os.path.join('share', package_name, 'rl_nav', 'web'), glob('web/rl_nav/*')),
+        (os.path.join('share', package_name, 'vision_rl', 'web'), glob('web/vision_rl/*')),
+        (os.path.join('share', package_name, 'web'), ['web/index.html']),
+        (os.path.join('share', package_name, 'web', 'slam'), glob('web/slam/*')),
+        (os.path.join('share', package_name, 'web', 'vlm_static'), glob('web/vlm_static/*')),
         # rl_nav_unsafe_node's legacy export (untracked; nothing is installed when it's absent).
         (os.path.join('share', package_name, 'rl_nav', 'legacy_policy'),
             glob('mjwarp/nav/exported/policy.onnx*') + glob('mjwarp/nav/exported/policy_io.json')),
@@ -36,6 +40,7 @@ setup(
             'rl_nav_node = icarus.rl_nav_node:main',
             'rl_nav_unsafe_node = icarus.rl_nav_unsafe_node:main',
             'distress_node = icarus.distress_node:main',
+            'vision_rl_node = icarus.vision_rl_node:main',
             'mapping_adapter = icarus.mapping_adapter:main',
             'slam_navigation = icarus.slam_navigation:main',
             'slam_demo = icarus.slam_demo:main',

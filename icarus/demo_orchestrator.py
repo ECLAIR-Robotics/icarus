@@ -48,7 +48,18 @@ from icarus.vlm_slam_planner import (  # noqa: E402
     VlmSlamPlannerEngine,
 )
 
-WEB_ROOT = REPO_ROOT / "web"
+def _resolve_web_root() -> Path:
+    if (REPO_ROOT / "web" / "index.html").exists():
+        return REPO_ROOT / "web"
+    try:
+        from ament_index_python.packages import get_package_share_directory
+
+        return Path(get_package_share_directory("icarus")) / "web"
+    except Exception:
+        return REPO_ROOT / "web"
+
+
+WEB_ROOT = _resolve_web_root()
 CARTPOLE_CKPT = REPO_ROOT / "mjwarp" / "Checkpoint_Saves" / "cartpole_ppo.pt"
 
 # Exact reward / cost function specification from mjwarp/nav_env.py and mjwarp/vision_env.py
@@ -311,10 +322,16 @@ class CartPoleSim:
 class DemoOrchestrator:
     """Central state machine coordinating SLAM, VLM Planner, Distress RL, MVP, and Cart-Pole."""
 
-    def __init__(self, enable_ros: bool = False, cartpole_url: str | None = None) -> None:
+    def __init__(
+        self,
+        enable_ros: bool = False,
+        cartpole_url: str | None = None,
+        vision_rl_url: str | None = None,
+    ) -> None:
         self.lock = threading.Lock()
         self.vlm = VlmSlamPlannerEngine()
         self.cartpole = CartPoleSim(proxy_url=cartpole_url)
+        self.vision_rl_url = vision_rl_url.rstrip("/") if vision_rl_url else None
         self.ros_connected = False
         self._ros_node = None
 
@@ -538,6 +555,22 @@ class DemoOrchestrator:
                 self._log("vlm", f"Updated {rid}: people={count}, visited={visited}")
         return {"ok": True}
 
+    def _proxy_vision_rl(self, cmd: str) -> None:
+        if not self.vision_rl_url:
+            return
+        try:
+            req = urllib.request.Request(
+                f"{self.vision_rl_url}/{cmd}",
+                data=b"",
+                headers={"X-Icarus": "1"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=1.5):
+                pass
+            self._log("finder", f"Forwarded '{cmd}' to vision_rl_node ({self.vision_rl_url}).")
+        except Exception:
+            pass
+
     def handle_distress_command(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = payload.get("action", "")
         with self.lock:
@@ -554,10 +587,13 @@ class DemoOrchestrator:
                 self.mvp_state = "Detection"
                 self.mission_search_ticks = 0
                 self._log("finder", f"Started local person search ({self.finder_mode}).")
+                if self.finder_mode in ("vision_rl", "both"):
+                    self._proxy_vision_rl("start")
             elif action == "stop":
                 self.finder_active = False
                 self.mvp_state = "Idle"
                 self._log("finder", "Stopped local person search.")
+                self._proxy_vision_rl("stop")
             elif action == "head":
                 self.head_angle_deg = max(-25, min(35, int(payload.get("deg", 15))))
                 if self._ros_node is not None:
@@ -868,9 +904,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=8090)
     parser.add_argument("--ros", action="store_true", help="Attach to live ROS 2 graph if available")
     parser.add_argument("--cartpole-url", default=os.environ.get("CARTPOLE_WEB_URL", ""), help="Optional live mjwarp/web_ui.py URL (e.g. http://localhost:8080)")
+    parser.add_argument("--vision-rl-url", default=os.environ.get("VISION_RL_URL", ""), help="Optional live vision_rl_node URL (e.g. http://localhost:8081)")
     args, _ = parser.parse_known_args(argv)
 
-    orch = DemoOrchestrator(enable_ros=args.ros, cartpole_url=args.cartpole_url or None)
+    orch = DemoOrchestrator(
+        enable_ros=args.ros,
+        cartpole_url=args.cartpole_url or None,
+        vision_rl_url=args.vision_rl_url or None,
+    )
     server = ThreadingHTTPServer((args.host, args.port), make_handler(orch))
     print(f"Icarus Demo Hub listening on http://{args.host}:{args.port} (ROS={args.ros}, VLM key={'set' if os.environ.get('ANTHROPIC_API_KEY') else 'not set'})")
     try:

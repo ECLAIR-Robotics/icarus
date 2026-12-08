@@ -107,6 +107,25 @@ def load_actor(checkpoint: Path, activation: str = "elu") -> tuple[RNNModel, dic
     return actor, dims, ckpt.get("iter")
 
 
+def _export_numpy(state_dict: dict[str, torch.Tensor], out_path: Path) -> None:
+    """Export GRU actor weights in the exact numpy format expected by icarus/vision_rl_node.py."""
+    def get(suffix: str) -> np.ndarray:
+        keys = [k for k in state_dict if k.endswith(suffix)]
+        if len(keys) != 1:
+            raise RuntimeError(f"expected one '*{suffix}' in actor_state_dict, found {keys}")
+        return state_dict[keys[0]].detach().cpu().float().numpy()
+
+    layers = sorted({int(k.split(".")[1]) for k in state_dict if k.startswith("mlp.") and k.endswith(".weight")})
+    arrays = {name: get(name) for name in ("weight_ih_l0", "weight_hh_l0", "bias_ih_l0", "bias_hh_l0")}
+    arrays["obs_mean"] = get("obs_normalizer._mean").reshape(-1)
+    arrays["obs_std"] = get("obs_normalizer._std").reshape(-1)
+    for i, layer in enumerate(layers):
+        arrays[f"w{i}"] = get(f"mlp.{layer}.weight")
+        arrays[f"b{i}"] = get(f"mlp.{layer}.bias")
+    arrays["n_layers"] = np.array(len(layers))
+    np.savez(out_path, **arrays)
+
+
 def _inline_onnx_weights(path: Path) -> None:
     model = onnx.load(str(path))
     data = path.with_name(path.name + ".data")
@@ -178,6 +197,10 @@ def export_vision(
     if export_jit:
         jit_model = torch.jit.script(actor.as_jit())
         jit_model.save(str(out_dir / "policy.pt"))
+
+    npz_path = out_dir / "policy.npz"
+    _export_numpy(actor.state_dict(), npz_path)
+    (out_dir / "source.txt").write_text(f"{checkpoint.parent.name}/{checkpoint.name}\n")
 
     meta = {
         "checkpoint": str(checkpoint.resolve()),

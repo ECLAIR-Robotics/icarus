@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vision distress policy</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0; background: #0b0b0d; color: #e7e7ea; font: 14px/1.5 system-ui, sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  img { width: 100%; aspect-ratio: 4/3; background: #16161a; border-radius: 8px; }
+  button { font: inherit; font-weight: 700; padding: 14px; border: 0; border-radius: 8px; color: #fff; cursor: pointer; flex: 1; }
+  #stop { background: #c8402f; font-size: 18px; }
+  #dry { background: #6b4fa8; }
+  #start { background: #9a6a14; }
+  .row { display: flex; gap: 8px; }
+  #state { font-size: 22px; font-weight: 700; text-transform: uppercase; }
+  #state.found { color: #ff5a45; }
+  #warn { color: #f0a040; min-height: 1.5em; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 2px 0; border-bottom: 1px solid #222; }
+  td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  canvas { width: 220px; height: 220px; align-self: center; }
+</style>
+</head>
+<body>
+<main>
+  <button id="stop">STOP (space)</button>
+  <div><span id="state">connecting</span> <span id="message"></span></div>
+  <div id="warn"></div>
+  <img id="cam" alt="head camera, orange = 'person lying on the floor'">
+  <div class="row">
+    <button id="dry">Dry run (no motion)</button>
+    <button id="start">Drive</button>
+  </div>
+  <table>
+    <tr><td>forward / turn</td><td id="cmd"></td></tr>
+    <tr><td>stop held (10 = found)</td><td id="hold"></td></tr>
+    <tr><td>run time</td><td id="elapsed"></td></tr>
+    <tr><td>head pitch</td><td id="head"></td></tr>
+    <tr><td>max P(lying)</td><td id="lying"></td></tr>
+    <tr><td>encoder time</td><td id="enc"></td></tr>
+    <tr><td>speed scale / lidar stop</td><td id="safety"></td></tr>
+    <tr><td>policy</td><td id="policy"></td></tr>
+  </table>
+  <canvas id="lidar" width="440" height="440"></canvas>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const post = (c) => fetch("/" + c, { method: "POST", headers: { "X-Icarus": "1" } });
+let audio = null, last = "";
+const arm = () => { audio ||= new AudioContext(); audio.resume(); };
+$("stop").onclick = () => post("stop");
+$("dry").onclick = () => { arm(); post("dry_run"); };
+$("start").onclick = () => { arm(); if (confirm("The robot will drive. Is the area clear and someone at the E-stop?")) post("start"); };
+addEventListener("keydown", (e) => { if (e.code === "Space") { e.preventDefault(); post("stop"); } });
+
+function beep() {
+  if (!audio) return;
+  for (let i = 0; i < 6; i++) {
+    const o = audio.createOscillator();
+    o.type = "square"; o.frequency.value = i % 2 ? 660 : 990;
+    o.connect(audio.destination);
+    o.start(audio.currentTime + i * 0.3); o.stop(audio.currentTime + i * 0.3 + 0.25);
+  }
+}
+
+function drawLidar(bins, stop) {
+  const c = $("lidar").getContext("2d");
+  c.clearRect(0, 0, 440, 440);
+  const step = 2 * Math.PI / bins.length;
+  bins.forEach((d, i) => {
+    const a = -Math.PI + (i + 0.5) * step;  // 0 = forward (up), CCW = left
+    const r = Math.min(d, 4) * 52;
+    c.fillStyle = d < stop ? "#d96a5a" : "#5fb8a3";
+    c.beginPath(); c.arc(220 - r * Math.sin(a), 220 - r * Math.cos(a), 4, 0, 7); c.fill();
+  });
+  c.fillStyle = "#fff"; c.beginPath(); c.arc(220, 220, 10, 0, 7); c.fill();
+  c.fillRect(218, 200, 4, 14);
+}
+
+async function poll() {
+  try {
+    const s = await (await fetch("/status", { signal: AbortSignal.timeout(1500) })).json();
+    $("state").textContent = s.state;
+    $("state").className = s.state;
+    $("message").textContent = s.message;
+    $("warn").textContent = (s.holding.length ? s.holding : s.problems).join(" · ");
+    $("cmd").textContent = `${s.cmd[0]} m/s, ${s.cmd[1]} rad/s`;
+    $("hold").textContent = s.hold;
+    $("elapsed").textContent = s.elapsed ?? "—";
+    $("head").textContent = s.head === null ? "—" : s.head + "°";
+    $("lying").textContent = s.max_lying ?? "—";
+    $("enc").textContent = s.encode_ms + " ms";
+    $("safety").textContent = `${s.speed_scale} / ${s.safety_stop_range} m`;
+    $("policy").textContent = s.policy;
+    drawLidar(s.bins_m, s.safety_stop_range);
+    if (s.state === "found" && last !== "found") beep();
+    last = s.state;
+  } catch {
+    $("state").textContent = "no connection";
+  }
+  setTimeout(poll, 200);
+}
+function frame() {
+  const img = new Image();
+  img.onload = () => { $("cam").src = img.src; setTimeout(frame, 300); };
+  img.onerror = () => setTimeout(frame, 1000);
+  img.src = "/frame.jpg?" + Date.now();
+}
+poll(); frame();
+</script>
+</body>
+</html>

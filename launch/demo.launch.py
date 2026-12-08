@@ -19,6 +19,8 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("port", default_value="8090", description="Demo Hub HTTP port"),
         DeclareLaunchArgument("enable_slam", default_value="true", description="Launch slam_navigation supervisor"),
         DeclareLaunchArgument("enable_distress", default_value="false", description="Launch OWL-ViT distress_node"),
+        DeclareLaunchArgument("enable_vision_rl", default_value="false", description="Launch GRU vision_rl_node (port 8081)"),
+        DeclareLaunchArgument("vision_rl_url", default_value="http://localhost:8081", description="vision_rl_node HTTP URL"),
         DeclareLaunchArgument("distress_approach", default_value="true", description="Allow distress_node to drive via RL nav"),
         DeclareLaunchArgument("cartpole_url", default_value="", description="Optional live mjwarp/web_ui.py URL"),
         Node(
@@ -44,6 +46,14 @@ def generate_launch_description() -> LaunchDescription:
         ),
         Node(
             package="icarus",
+            executable="vision_rl_node",
+            name="vision_rl",
+            output="screen",
+            condition=IfCondition(LaunchConfiguration("enable_vision_rl")),
+            parameters=[{"http_port": 8081}],
+        ),
+        Node(
+            package="icarus",
             executable="demo_orchestrator",
             name="icarus_demo_orchestrator",
             output="screen",
@@ -51,6 +61,7 @@ def generate_launch_description() -> LaunchDescription:
                 "--ros",
                 "--port", LaunchConfiguration("port"),
                 "--cartpole-url", LaunchConfiguration("cartpole_url"),
+                "--vision-rl-url", LaunchConfiguration("vision_rl_url"),
             ],
         ),
     ])
