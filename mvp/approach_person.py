@@ -34,7 +34,7 @@ from rclpy.task import Future as RosFuture
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 from std_msgs.msg import Int32, String
-from tf2_geometry_msgs import do_transform_point
+from tf2_geometry_msgs import do_transform_point, do_transform_pose_stamped
 from tf2_ros import Buffer, TransformException, TransformListener
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "person_detection"))
@@ -117,6 +117,9 @@ def prepare_navigation_trees(source: Path, output_dir: Path) -> dict[str, Path]:
         path = output_dir / f"approach_{mode}.xml"
         tree.write(path, encoding="utf-8", xml_declaration=True)
         paths[mode] = path
+    # In SLAM Toolbox `mapping` mode (managed by icarus_slam_navigation), Nav2's `navigation`
+    # planner plans directly on the live /map without switching Innate into saved-map or mapfree mode.
+    paths["mapping"] = paths["navigation"]
 
     stock_tree = ElementTree.parse(source)
     spin = stock_tree.find(".//Spin")
@@ -472,9 +475,9 @@ class PersonApproach(Node):
             return "Observation mode. Start with --drive to enable motion."
         if self._mapfree_deadline:
             return "Switching Innate to Map-Free mode"
-        if self._nav_mode not in ("mapfree", "navigation"):
+        if self._nav_mode not in ("mapping", "mapfree", "navigation"):
             return "Waiting for Innate navigation mode" if self._nav_mode is None else (
-                f"Innate is in {self._nav_mode} mode. Select map-free or saved-map navigation."
+                f"Innate is in {self._nav_mode} mode. Select mapping (SLAM Toolbox), map-free, or saved-map navigation."
             )
         if self._nav_ready_at is None or monotonic() - self._nav_ready_at < 1.0:
             return "Waiting for the Nav2 action server"
@@ -652,6 +655,16 @@ class PersonApproach(Node):
                 self._request_mapfree()
             return
         goal.header.stamp = self.get_clock().now().to_msg()
+        if self._nav_mode == "mapping":
+            # Transform odom-frame approach goal into SLAM Toolbox's live `map` frame with stamp=0.
+            try:
+                tf = self._tf.lookup_transform("map", goal.header.frame_id, Time())
+                goal = do_transform_pose_stamped(goal, tf)
+                goal.header.frame_id = "map"
+                goal.header.stamp.sec = 0
+                goal.header.stamp.nanosec = 0
+            except TransformException as error:
+                self.get_logger().warn(f"Could not transform approach goal to map frame ({error}); sending in {goal.header.frame_id}")
         self._start_motion(Motion.APPROACH, goal, self._navigation_trees[self._nav_mode], APPROACH_TIMEOUT_S)
         self._committed_target = target
         self._confirmed_target = None
