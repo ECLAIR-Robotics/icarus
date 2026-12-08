@@ -9,11 +9,21 @@
 
   <depend>rclpy</depend>
   <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>mars_nav</exec_depend>
+  <exec_depend>brain_messages</exec_depend>
+  <exec_depend>slam_toolbox</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend>
+  <exec_depend>lifecycle_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>action_msgs</exec_depend>
+  <exec_depend>rtabmap_slam</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
+  <exec_depend>tf2_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>tf2_ros_py</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <!-- Optional, faster policy backend (rl_nav_node falls back to numpy): pip install onnxruntime -->
   <!-- distress_node (frozen OWL-ViT) needs torch and transformers, which rosdep can't resolve on the

@@ -9,9 +9,11 @@ The project is at an early stage: a skeleton ROS 2 node, the MJWarp RL nav train
 ## Repository layout
 
 ```
-icarus/                  Python package: ROS 2 nodes (icarus_node.py, a stub; rl_nav_node.py, the RL nav policy + its web UI server)
-launch/                  icarus.launch.py (icarus_node), rl_nav.launch.py (rl_nav_node)
-web/rl_nav/              Static UI served by rl_nav_node: map, scan, click-to-goal (talks to rosbridge)
+icarus/                  Python package: ROS 2 nodes (icarus_node, rl_nav_node, distress_node, slam_navigation, mapping_adapter, vlm_slam_planner, demo_orchestrator)
+launch/                  ROS 2 launch files (icarus, rl_nav, distress, slam_navigation, navigation, demo)
+web/                     Unified multi-demo browser UI (web/index.html) + standalone SLAM (web/slam/) and RL nav (web/rl_nav/) UIs
+docs/robot-slam-navigation.md  How to run, verify and roll back SLAM + Nav2 on MARS
+scripts/slam-nav-check.sh  Read-only pass/fail snapshot of the SLAM+Nav2 stack on the robot
 resource/icarus          ament index marker (required by setup.py; keep it)
 package.xml, setup.py,   The repo root IS the `icarus` ament_python ROS 2 package
 setup.cfg

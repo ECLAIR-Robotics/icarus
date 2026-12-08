@@ -21,6 +21,7 @@ setup(
         # rl_nav_unsafe_node's legacy export (untracked; nothing is installed when it's absent).
         (os.path.join('share', package_name, 'rl_nav', 'legacy_policy'),
             glob('mjwarp/nav/exported/policy.onnx*') + glob('mjwarp/nav/exported/policy_io.json')),
+        (os.path.join('share', package_name, 'config'), glob('config/*.yaml')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -35,6 +36,10 @@ setup(
             'rl_nav_node = icarus.rl_nav_node:main',
             'rl_nav_unsafe_node = icarus.rl_nav_unsafe_node:main',
             'distress_node = icarus.distress_node:main',
+            'mapping_adapter = icarus.mapping_adapter:main',
+            'slam_navigation = icarus.slam_navigation:main',
+            'slam_demo = icarus.slam_demo:main',
+            'slam_contrast = icarus.slam_contrast:main',
         ],
     },
 )
