@@ -432,6 +432,17 @@
               <span id="d-status-pill" class="pill">IDLE</span>
             </span>
           </h2>
+          <div class="row" style="margin-bottom:10px;padding:10px;background:#0f172a;border:1px solid var(--border);border-radius:8px;justify-content:space-between">
+            <div class="row">
+              <span id="svc-rl-pill" class="pill warn">Vision RL (:8081): Offline</span>
+              <button class="btn sm primary" id="svc-rl-btn" onclick="toggleService('vision_rl')">Launch Vision RL</button>
+            </div>
+            <div class="row">
+              <span id="svc-mvp-pill" class="pill warn">MVP (:8766): Offline</span>
+              <button class="btn sm primary" id="svc-mvp-btn" onclick="toggleService('mvp')">Launch MVP</button>
+            </div>
+          </div>
+
           <div class="row" style="margin-bottom:10px">
             <button class="btn sm" id="btn-mode-rl" onclick="setFinderMode('vision_rl')">Vision Distress RL (OWL-ViT + GRU)</button>
             <button class="btn sm" id="btn-mode-mvp" onclick="setFinderMode('mvp')">MVP (YOLO26s-Pose + Nav2)</button>
@@ -684,6 +695,13 @@ async function distressCmd(payload) {
   await postJSON('/api/distress/command', payload);
 }
 
+async function toggleService(service) {
+  const online = service === 'vision_rl'
+    ? Boolean(STATE && STATE.distress && STATE.distress.vision_rl_online)
+    : Boolean(STATE && STATE.distress && STATE.distress.mvp_online);
+  await postJSON('/api/service/control', { service, action: online ? 'stop' : 'launch', drive: true });
+}
+
 async function startFullMission() {
   await postJSON('/api/mission/command', {
     action: 'start',
@@ -727,9 +745,6 @@ async function cpCmd(payload) {
 
 async function toggleCpDriveRobot() {
   const armed = Boolean(STATE && STATE.cartpole && STATE.cartpole.drive_robot);
-  if (!armed) {
-    if (!confirm('Arm real MARS robot drive for Cart-Pole balancing? Make sure the area is clear and someone is ready at the E-stop.')) return;
-  }
   await cpCmd({ type: 'set_drive_robot', enabled: !armed });
 }
 
@@ -955,6 +970,20 @@ function renderState(s) {
   `).join('');
 
   // Distress tab
+  const rlOn = Boolean(s.distress.vision_rl_online);
+  const mvpOn = Boolean(s.distress.mvp_online);
+  const rlPill = document.getElementById('svc-rl-pill');
+  rlPill.textContent = rlOn ? 'Vision RL (:8081): LIVE' : 'Vision RL (:8081): Offline';
+  rlPill.className = 'pill ' + (rlOn ? 'ok' : 'warn');
+  document.getElementById('svc-rl-btn').textContent = rlOn ? 'Stop Vision RL' : 'Launch Vision RL';
+  document.getElementById('svc-rl-btn').className = 'btn sm ' + (rlOn ? 'danger' : 'primary');
+
+  const mvpPill = document.getElementById('svc-mvp-pill');
+  mvpPill.textContent = mvpOn ? 'MVP (:8766): LIVE' : 'MVP (:8766): Offline';
+  mvpPill.className = 'pill ' + (mvpOn ? 'ok' : 'warn');
+  document.getElementById('svc-mvp-btn').textContent = mvpOn ? 'Stop MVP' : 'Launch MVP';
+  document.getElementById('svc-mvp-btn').className = 'btn sm ' + (mvpOn ? 'danger' : 'primary');
+
   document.getElementById('d-mode').textContent = s.distress.finder_mode;
   document.getElementById('d-mvp-state').textContent = s.distress.mvp_state;
   document.getElementById('d-head').textContent = s.distress.head_angle_deg + '\u00B0';

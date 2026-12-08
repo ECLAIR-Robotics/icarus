@@ -25,6 +25,8 @@ import io
 import json
 import math
 import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -316,11 +318,17 @@ class CartPoleSim:
                 self.last_cmd_vel = [0.0, 0.0]
                 return (0.0, 0.0)
             tilt_deg = math.degrees(min(math.pi / 2, math.hypot(self.theta_x, self.theta_y)))
-            if tilt_deg < 1.2 and abs(self.action[0]) < 0.05 and abs(self.action[1]) < 0.05:
+            if tilt_deg < 1.0 and abs(self.base_vx) < 0.03 and abs(self.base_vy) < 0.03 and abs(self.action[0]) < 0.04:
                 self.last_cmd_vel = [0.0, 0.0]
                 return (0.0, 0.0)
-            lin = max(-1.0, min(1.0, float(self.action[0]))) * 0.4 * self.speed_scale
-            ang = max(-1.0, min(1.0, float(self.action[1]))) * 1.0 * self.speed_scale
+            # Combine velocity tracking + immediate corrective acceleration so the physical base
+            # visibly lunges under the virtual rod above motor deadband.
+            raw_lin = 0.65 * self.base_vx + 0.35 * float(self.action[0]) * 0.4
+            raw_ang = 0.90 * self.base_vy + 0.60 * float(self.action[1])
+            max_lin = 0.4 * self.speed_scale
+            max_ang = 1.0 * self.speed_scale
+            lin = max(-max_lin, min(max_lin, raw_lin * max(1.0, self.speed_scale * 1.4)))
+            ang = max(-max_ang, min(max_ang, raw_ang * max(1.0, self.speed_scale * 1.4)))
             self.last_cmd_vel = [round(lin, 3), round(ang, 3)]
             return (lin, ang)
 
@@ -366,6 +374,7 @@ class DemoOrchestrator:
         self.vision_rl_url = (vision_rl_url or "http://127.0.0.1:8081").rstrip("/")
         self.mvp_url = (mvp_url or "http://127.0.0.1:8766").rstrip("/")
         self._no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._procs: dict[str, subprocess.Popen] = {}
         self.ros_connected = False
         self._ros_node = None
         self._cam_lock = threading.Lock()
@@ -709,9 +718,9 @@ class DemoOrchestrator:
                 self._log("vlm", f"Updated {rid}: people={count}, visited={visited}")
         return {"ok": True}
 
-    def _proxy_vision_rl(self, cmd: str) -> None:
+    def _proxy_vision_rl(self, cmd: str) -> bool:
         if not self.vision_rl_url:
-            return
+            return False
         try:
             req = urllib.request.Request(
                 f"{self.vision_rl_url}/{cmd}",
@@ -722,8 +731,63 @@ class DemoOrchestrator:
             with self._no_proxy.open(req, timeout=1.5):
                 pass
             self._log("finder", f"Forwarded '{cmd}' to vision_rl_node ({self.vision_rl_url}).")
+            return True
+        except Exception as exc:
+            self._log("finder", f"vision_rl_node unreachable on {self.vision_rl_url} ({exc}). Click 'Launch Vision RL' or run icarus-demo-rl.")
+            return False
+
+    def _service_alive(self, url: str) -> bool:
+        try:
+            with self._no_proxy.open(f"{url}/status", timeout=0.4) as resp:
+                return resp.status == 200
         except Exception:
-            pass
+            return False
+
+    def handle_service_control(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Explicit user-triggered launch/stop of vision_rl_node (:8081) or mvp/approach_person.py (:8766)."""
+        service = str(payload.get("service", ""))
+        action = str(payload.get("action", ""))
+        if service not in ("vision_rl", "mvp"):
+            return {"ok": False, "error": f"unknown service {service!r}"}
+
+        if action == "stop":
+            proc = self._procs.pop(service, None)
+            if proc is not None and proc.poll() is None:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGINT)
+                    proc.wait(timeout=4)
+                except Exception:
+                    proc.kill()
+            if service == "vision_rl":
+                self._proxy_vision_rl("stop")
+            self._log("system", f"Stopped {service} node.")
+            return {"ok": True}
+
+        if action == "launch":
+            if service == "vision_rl":
+                if self._service_alive(self.vision_rl_url):
+                    return {"ok": True, "already_running": True}
+                cmd = ["ros2", "launch", "icarus", "vision_rl.launch.py", "http_port:=8081"]
+            else:
+                if self._service_alive(self.mvp_url):
+                    return {"ok": True, "already_running": True}
+                venv_py = Path.home() / "icarus" / "person_detection" / ".venv" / "bin" / "python"
+                py = str(venv_py) if venv_py.exists() else sys.executable
+                script = Path.home() / "icarus_demo" / "mvp" / "approach_person.py"
+                if not script.exists():
+                    script = REPO_ROOT / "mvp" / "approach_person.py"
+                drive_flag = ["--drive"] if bool(payload.get("drive", True)) else []
+                cmd = [py, str(script), *drive_flag, "--stream-host", "0.0.0.0"]
+            try:
+                proc = subprocess.Popen(cmd, start_new_session=True)
+                self._procs[service] = proc
+                self._log("system", f"Launched {service}: {' '.join(cmd)}")
+                return {"ok": True, "pid": proc.pid}
+            except Exception as exc:
+                self._log("system", f"Failed to launch {service}: {exc}")
+                return {"ok": False, "error": str(exc)}
+
+        return {"ok": False, "error": f"unknown action {action!r}"}
 
     def handle_distress_command(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = payload.get("action", "")
@@ -983,6 +1047,8 @@ class DemoOrchestrator:
                 "distress": {
                     "finder_mode": self.finder_mode,
                     "active": self.finder_active,
+                    "vision_rl_online": self._service_alive(self.vision_rl_url),
+                    "mvp_online": self._service_alive(self.mvp_url),
                     "head_angle_deg": self.head_angle_deg,
                     "prior_bins": self.prior_bins,
                     "detections": self.detections,
@@ -1145,7 +1211,12 @@ def make_handler(orch: DemoOrchestrator):
             elif path == "/api/mission/command":
                 self._send_json(orch.handle_mission_command(payload))
             elif path == "/api/cartpole/command":
-                self._send_json(orch.cartpole.command(payload))
+                res = orch.cartpole.command(payload)
+                if payload.get("type") in ("set_drive_robot", "kick", "reset"):
+                    orch._log("cartpole", f"Command {payload.get('type')}: {payload}")
+                self._send_json(res)
+            elif path == "/api/service/control":
+                self._send_json(orch.handle_service_control(payload))
             else:
                 self._send_json({"ok": False, "error": f"unknown endpoint {path}"}, HTTPStatus.NOT_FOUND)
 
