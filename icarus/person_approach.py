@@ -73,6 +73,10 @@ class PersonApproach:
         self._enabled = p(
             "enable_motion", False, ParameterDescriptor(read_only=True)
         ).value
+        continuous = p(
+            "continuous_motion", False, ParameterDescriptor(read_only=True)
+        ).value
+        self._continuous = self._enabled and continuous
         self._goal_frame = p("goal_frame", "odom").value
         self._base_frame = p("base_frame", "base_footprint").value
         self._clearance = float(p("stand_off_m", 1.5).value)
@@ -111,6 +115,8 @@ class PersonApproach:
         self._observation: Observation | None = None
         self._detection_state = "waiting_for_stereo"
         self._nav_state = "disarmed" if self._enabled else "motion_disabled"
+        if self._continuous:
+            self._nav_state = "continuous_waiting"
         self._arm_until = 0.0
         self._armed_after_ns = 0
         self._nav_until = 0.0
@@ -151,7 +157,9 @@ class PersonApproach:
         )
         self._sync.registerCallback(self._on_stereo)
         self._timer = node.create_timer(0.1, self._tick)
-        node.get_logger().info(f"YOLO Pose ready on {device}. Motion starts disarmed.")
+        node.get_logger().info(
+            f"YOLO Pose ready on {device}. Motion state: {self._nav_state}."
+        )
 
     def _subscribe(self, message: type, topic: str) -> message_filters.Subscriber:
         return message_filters.Subscriber(
@@ -364,6 +372,9 @@ class PersonApproach:
             response.message = "Motion is disabled. Launch with enable_motion:=true."
         elif self._nav_target is not None:
             response.message = "A goal is still active or canceling."
+        elif self._continuous:
+            response.success = True
+            response.message = "Continuous motion is already enabled."
         elif not self._slow_profile(time.monotonic()):
             response.message = (
                 "Innate's slow velocity smoother limits are not confirmed."
@@ -391,6 +402,7 @@ class PersonApproach:
         return response
 
     def disarm(self, reason: str) -> None:
+        self._continuous = False
         self._arm_until = 0.0
         self._nav_state = reason
         self._saved.clear()
@@ -443,8 +455,6 @@ class PersonApproach:
         return now - self._speed_ok_at <= 1.2
 
     def _send_goal(self, goal: PoseStamped, target: Point2, now: float) -> None:
-        if not self._nav.server_is_ready():
-            return
         self._arm_until = 0.0
         self._nav_until = now + MAX_NAV_SECONDS
         self._nav_target = target
@@ -476,6 +486,8 @@ class PersonApproach:
         self._clear_goal(states.get(status, f"nav_status_{status}"))
 
     def _clear_goal(self, state: str) -> None:
+        if state != "arrived":
+            self._continuous = False
         self._nav_state = state
         self._handle = None
         self._nav_target = None
@@ -529,8 +541,16 @@ class PersonApproach:
                 base = self._base_position()
                 if base is not None:
                     goal = self._make_goal(base, target)
-                    if goal is not None and self._arm_until and self._slow_profile(now):
-                        self._send_goal(goal, target, now)
+            if self._continuous or self._arm_until:
+                if (
+                    goal is not None
+                    and self._slow_profile(now)
+                    and self._nav.server_is_ready()
+                ):
+                    self._send_goal(goal, target, now)
+                elif self._continuous and self._saved.ready:
+                    # A ready detection must not queue a move while navigation inputs are unavailable.
+                    self._saved.clear()
 
         if self._cancel_requested:
             goal = None
@@ -543,6 +563,7 @@ class PersonApproach:
                     {
                         "detection": self._detection_state,
                         "motion": self._nav_state,
+                        "continuous_motion_active": self._continuous,
                         "stable_frames": self._stable,
                         "inference_ms": round(observation.inference_s * 1000)
                         if observation

@@ -22,6 +22,7 @@ def generate_launch_description() -> LaunchDescription:
         "weights": (weights, str),
         "device": ("cuda", str),
         "enable_motion": ("false", bool),
+        "continuous_motion": ("false", bool),
         "box_threshold": ("0.35", float),
         "keypoint_threshold": ("0.45", float),
     }

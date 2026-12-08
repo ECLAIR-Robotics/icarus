@@ -59,4 +59,12 @@ ros2 service call /icarus/person_approach/arm std_srvs/srv/Trigger '{}'
 ros2 service call /icarus/person_approach/stop std_srvs/srv/Trigger '{}'
 ```
 
-Verify that the robot stops short of the saved spot. Then test an obstructed path and an interrupted stereo stream. If the node can't confirm cancellation, use the robot's Stop control.
+Verify that the robot stops short of the saved spot. Then test an obstructed path and an interrupted stereo stream.
+
+For continuous operation during the demo, launch with both motion flags. In this mode, each new lie-down and get-up sequence can start one approach as soon as navigation is ready.
+
+```bash
+ros2 launch icarus person_approach.launch.py enable_motion:=true continuous_motion:=true
+```
+
+The Stop service and navigation faults disable continuous operation until relaunch. Ctrl+C requests cancellation and waits up to three seconds for Nav2 to report a result. Use the robot's Stop control immediately for unexpected motion and verify that the robot is stationary before closing SSH.
