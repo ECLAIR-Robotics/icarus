@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MARS Pole Control</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1c2026; --muted: #6a7280; --line: #dfe3e8;
+    --accent: #2a6fdb; --warn: #c0392b; --ok: #1e8e5a; --trace: #2a6fdb; --pole: #e8721a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151a; --panel: #1b2027; --text: #e6e9ee; --muted: #8b94a3; --line: #2b323c;
+      --accent: #5b9cff; --warn: #ff7b6b; --ok: #47c98a; --trace: #5b9cff; --pole: #ff9a4d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 16px; }
+  h1 { font-size: 16px; margin: 0; flex: 1; }
+  .chip { padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  .chip.live { color: var(--ok); border-color: var(--ok); }
+  main { display: grid; gap: 12px; padding: 0 16px 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; }
+  canvas { width: 100%; display: block; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
+  .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-auto-rows: 64px; gap: 6px; justify-content: center; margin: 8px 0 14px; }
+  .pad button { font-size: 22px; }
+  button {
+    background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font: inherit;
+  }
+  button:hover { border-color: var(--accent); }
+  button:active, button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .row { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+  .row label { width: 90px; color: var(--muted); }
+  .row input[type=range] { flex: 1; }
+  .row output { width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+  .modes { display: flex; gap: 6px; margin-bottom: 6px; }
+  .modes button { flex: 1; padding: 6px; }
+  .bar { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .bar span { width: 56px; color: var(--muted); }
+  .bar div { flex: 1; height: 10px; background: var(--bg); border-radius: 5px; position: relative; }
+  .bar i { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 5px; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  #reset { width: 100%; padding: 8px; }
+  .wide { grid-column: 1 / -1; }
+  #view { position: relative; height: 380px; border-radius: 6px; overflow: hidden; background: #cfd8e3; cursor: grab; touch-action: none; }
+  #view canvas { height: 100%; }
+  #view-note { position: absolute; left: 10px; bottom: 8px; color: #4a5565; font-size: 12px; pointer-events: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MARS pole balancing</h1>
+  <span class="chip" id="conn">connecting…</span>
+</header>
+<main>
+  <section class="wide">
+    <h2>Robot (follows the base; drag to orbit, scroll to zoom)</h2>
+    <div id="view"><div id="view-note">loading robot…</div></div>
+  </section>
+
+  <section>
+    <h2>Pole, seen from above (forward is up)</h2>
+    <canvas id="compass" width="400" height="400"></canvas>
+  </section>
+
+  <section>
+    <h2>Disturb the pole</h2>
+    <div class="modes">
+      <button id="mode-kick" class="on">Kick (tilt)</button>
+      <button id="mode-force">Force (hold)</button>
+    </div>
+    <div class="pad" id="pad"></div>
+    <div class="row"><label for="deg">Kick size</label><input id="deg" type="range" min="2" max="45" step="1" value="10"><output id="deg-out"></output></div>
+    <div class="row"><label for="force">Force</label><input id="force" type="range" min="0.1" max="3" step="0.1" value="0.6"><output id="force-out"></output></div>
+    <button id="reset">Reset pole</button>
+    <div class="hint">Arrow keys or WASD push too (Q/E/Z/C for diagonals). The policy only sees the pole move.</div>
+  </section>
+
+  <section>
+    <h2>Policy response</h2>
+    <div class="stats">
+      <div class="stat"><b id="tilt">–</b><span>tilt (deg)</span></div>
+      <div class="stat"><b id="speed">–</b><span>base m/s</span></div>
+      <div class="stat"><b id="falls">0</b><span>falls</span></div>
+      <div class="stat"><b id="simhz">–</b><span>sim steps/s (100 is real time)</span></div>
+    </div>
+    <canvas id="trace" width="600" height="220"></canvas>
+    <div class="bar"><span>forward</span><div><i id="act-0"></i></div></div>
+    <div class="bar"><span>turn</span><div><i id="act-1"></i></div></div>
+  </section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const TRACE_S = 10, HZ = 60;  // HZ matches the server's STATE_HZ
+const RENDER_DELAY_MS = 60;  // the view shows the past by this much, so it can interpolate smoothly
+let mode = "kick";
+const history = [];
+const trail = [];
+let state = null;
+
+function send(cmd) {
+  fetch("/api/command", {method: "POST", body: JSON.stringify(cmd)}).catch(() => {});
+}
+const dirs = {  // [forward, left]
+  q: [1, 1], w: [1, 0], e: [1, -1], a: [0, 1], d: [0, -1], z: [-1, 1], s: [-1, 0], c: [-1, -1],
+};
+const arrows = {ArrowUp: "w", ArrowDown: "s", ArrowLeft: "a", ArrowRight: "d"};
+const glyph = {q: "↖", w: "↑", e: "↗", a: "←", d: "→", z: "↙", s: "↓", c: "↘"};
+
+function direction(key) {
+  const [f, l] = dirs[key], n = Math.hypot(f, l);
+  return [f / n, l / n];
+}
+function kick(key) {
+  const [f, l] = direction(key);
+  send({type: "kick", forward: f, left: l, deg: +$("deg").value});
+}
+function pushForce(key) {
+  const [f, l] = direction(key), n = +$("force").value;
+  send({type: "push", forward: f * n, left: l * n});
+}
+
+let pushTimer = null, pushKey = null;
+function press(key) {
+  if (mode === "kick") return kick(key);
+  if (pushKey === key) return;
+  release();
+  pushKey = key;
+  pushForce(key);
+  pushTimer = setInterval(() => pushForce(key), 50);
+}
+function release() {
+  clearInterval(pushTimer);
+  pushTimer = pushKey = null;
+}
+
+const pad = $("pad");
+for (const key of ["q", "w", "e", "a", null, "d", "z", "s", "c"]) {
+  if (!key) { pad.appendChild(document.createElement("span")); continue; }
+  const b = document.createElement("button");
+  b.textContent = glyph[key];
+  b.addEventListener("pointerdown", (e) => { b.setPointerCapture(e.pointerId); press(key); });
+  b.addEventListener("pointerup", release);
+  b.addEventListener("pointercancel", release);
+  pad.appendChild(b);
+}
+addEventListener("keydown", (e) => {
+  if (e.repeat || e.target.tagName === "INPUT") return;
+  const key = arrows[e.key] || e.key.toLowerCase();
+  if (dirs[key]) { e.preventDefault(); press(key); }
+});
+addEventListener("keyup", (e) => {
+  if ((arrows[e.key] || e.key.toLowerCase()) === pushKey) release();
+});
+
+function setMode(next) {
+  mode = next;
+  release();
+  $("mode-kick").classList.toggle("on", mode === "kick");
+  $("mode-force").classList.toggle("on", mode === "force");
+  $("deg").disabled = mode !== "kick";
+  $("force").disabled = mode !== "force";
+}
+$("mode-kick").onclick = () => setMode("kick");
+$("mode-force").onclick = () => setMode("force");
+$("reset").onclick = () => { send({type: "reset"}); trail.length = 0; };
+for (const [id, unit] of [["deg", "°"], ["force", " N"]]) {
+  const sync = () => { $(id + "-out").textContent = $(id).value + unit; };
+  $(id).addEventListener("input", sync);
+  sync();
+}
+setMode("kick");
+
+function drawCompass() {
+  const c = $("compass"), g = c.getContext("2d"), W = c.width, cx = W / 2, cy = W / 2, R = W / 2 - 24;
+  const maxAxis = Math.sin(Math.PI / 4);  // the outer ring is 45 degrees
+  g.clearRect(0, 0, W, W);
+  g.strokeStyle = css("--line"); g.fillStyle = css("--muted"); g.lineWidth = 1; g.font = "12px system-ui";
+  for (const deg of [10, 20, 30, 45]) {
+    const r = R * Math.sin(deg * Math.PI / 180) / maxAxis;
+    g.beginPath(); g.arc(cx, cy, r, 0, 2 * Math.PI); g.stroke();
+    g.fillText(deg + "°", cx + 4, cy - r + 12);
+  }
+  g.beginPath(); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
+  if (!state) return;
+  const px = (p) => [cx - p[1] / maxAxis * R, cy - p[0] / maxAxis * R];  // axis is (forward, left)
+  g.strokeStyle = css("--pole"); g.globalAlpha = 0.35; g.lineWidth = 2; g.beginPath();
+  trail.forEach((p, i) => { const [x, y] = px(p); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+  g.stroke(); g.globalAlpha = 1;
+  const [x, y] = px(state.axis);
+  g.lineWidth = 4; g.beginPath(); g.moveTo(cx, cy); g.lineTo(x, y); g.stroke();
+  g.fillStyle = css("--pole"); g.beginPath(); g.arc(x, y, 8, 0, 2 * Math.PI); g.fill();
+}
+
+function drawTrace() {
+  const c = $("trace"), g = c.getContext("2d"), W = c.width, H = c.height, pad = 28;
+  g.clearRect(0, 0, W, H);
+  const top = Math.max(45, ...history);
+  const y = (deg) => H - pad - (deg / top) * (H - 2 * pad);
+  g.strokeStyle = css("--line"); g.fillStyle = css("--muted"); g.font = "12px system-ui"; g.lineWidth = 1;
+  for (const deg of [0, 10, 20, 30, 45].filter((d) => d <= top)) {
+    g.beginPath(); g.moveTo(pad, y(deg)); g.lineTo(W, y(deg)); g.stroke();
+    g.fillText(deg + "°", 0, y(deg) + 4);
+  }
+  g.strokeStyle = css("--trace"); g.lineWidth = 2; g.beginPath();
+  history.forEach((deg, i) => {
+    const x = pad + (i / (TRACE_S * HZ)) * (W - pad);
+    i ? g.lineTo(x, y(deg)) : g.moveTo(x, y(deg));
+  });
+  g.stroke();
+}
+
+function bar(id, value) {
+  const el = $(id), half = Math.min(1, Math.abs(value)) * 50;
+  el.style.left = value >= 0 ? "50%" : 50 - half + "%";
+  el.style.width = half + "%";
+}
+
+// 3D view: the geometry is fetched once, then each state message only moves it.
+const robot = {items: [], samples: [], render: null};
+
+async function initView() {
+  const host = $("view"), note = $("view-note");
+  if (typeof THREE === "undefined") { note.textContent = "3D view needs three.js from cdnjs (is the browser offline?)"; return; }
+  const renderer = new THREE.WebGLRenderer({antialias: true});
+  renderer.setPixelRatio(devicePixelRatio);
+  host.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  // A light backdrop in both themes: most of the robot is near-black and would vanish on a dark one.
+  scene.background = new THREE.Color(0xcfd8e3);
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 200);
+  camera.up.set(0, 0, 1);  // MuJoCo is z-up
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x556070, 0.9));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+  sun.position.set(2, -3, 5);
+  scene.add(sun);
+  const grid = new THREE.GridHelper(40, 40, 0x7f8da0, 0xa9b5c4);
+  grid.rotation.x = Math.PI / 2;
+  scene.add(grid);
+
+  const resize = () => {
+    renderer.setSize(host.clientWidth, host.clientHeight, false);
+    camera.aspect = host.clientWidth / host.clientHeight;
+    camera.updateProjectionMatrix();
+  };
+  new ResizeObserver(resize).observe(host);
+  resize();
+
+  const orbit = {yaw: -0.8, pitch: 0.4, dist: 2.4};
+  let dragging = null;
+  host.addEventListener("pointerdown", (e) => { dragging = e; host.setPointerCapture(e.pointerId); });
+  host.addEventListener("pointerup", () => { dragging = null; });
+  host.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    orbit.yaw -= (e.clientX - dragging.clientX) * 0.01;
+    orbit.pitch = Math.max(0.05, Math.min(1.5, orbit.pitch + (e.clientY - dragging.clientY) * 0.01));
+    dragging = e;
+  });
+  host.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    orbit.dist = Math.max(0.8, Math.min(8, orbit.dist * Math.exp(e.deltaY * 0.001)));
+  }, {passive: false});
+
+  const description = await (await fetch("/scene")).json();
+  const geometries = {};
+  for (const item of description.items) {
+    if (item.type !== "mesh" || geometries[item.mesh]) continue;
+    const buffer = await (await fetch("/mesh/" + item.mesh)).arrayBuffer();
+    const [nv, nf] = new Uint32Array(buffer, 0, 2);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(buffer, 8, nv * 3), 3));
+    geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(buffer, 8 + nv * 12, nf * 3), 1));
+    geometry.computeVertexNormals();
+    geometries[item.mesh] = geometry;
+  }
+  for (const item of description.items) {
+    const [r, g, b] = item.rgba;
+    const material = new THREE.MeshStandardMaterial({color: new THREE.Color(r, g, b), roughness: 0.6, metalness: 0.1});
+    let geometry;
+    if (item.type === "mesh") geometry = geometries[item.mesh];
+    else {
+      geometry = new THREE.CylinderGeometry(item.size[0], item.size[0], 2 * item.size[1], 12);
+      geometry.rotateX(Math.PI / 2);  // a cylinder's axis is y; the capsule's is z
+    }
+    const object = new THREE.Mesh(geometry, material);
+    object.matrixAutoUpdate = false;
+    object.visible = false;
+    scene.add(object);
+    robot.items.push(object);
+  }
+  note.textContent = "";
+
+  const target = new THREE.Vector3(), position = new THREE.Vector3(), quaternion = new THREE.Quaternion();
+  const unit = new THREE.Vector3(1, 1, 1), rotation = new THREE.Matrix4();
+  robot.render = (now) => {
+    const samples = robot.samples;
+    if (!samples.length) return;
+    // Draw the robot as it was RENDER_DELAY_MS ago, between the two updates around that moment.
+    const when = now - RENDER_DELAY_MS;
+    let i = samples.length - 1;
+    while (i > 0 && samples[i - 1].t > when) i--;
+    const a = samples[Math.max(0, i - 1)], b = samples[i];
+    const k = b.t > a.t ? Math.max(0, Math.min(1, (when - a.t) / (b.t - a.t))) : 1;
+    robot.items.forEach((object, n) => {
+      position.lerpVectors(a.positions[n], b.positions[n], k);
+      quaternion.copy(a.quaternions[n]).slerp(b.quaternions[n], k);
+      object.matrix.compose(position, quaternion, unit);
+      object.visible = true;
+    });
+    target.lerpVectors(a.base, b.base, k);  // the camera rides the interpolated base, with no extra smoothing lag
+    grid.position.set(Math.round(target.x), Math.round(target.y), 0);
+    const d = orbit.dist;
+    camera.position.set(
+      target.x + d * Math.cos(orbit.pitch) * Math.cos(orbit.yaw),
+      target.y + d * Math.cos(orbit.pitch) * Math.sin(orbit.yaw),
+      target.z + d * Math.sin(orbit.pitch) + 0.3);
+    camera.lookAt(target.x, target.y, target.z + 0.3);
+    renderer.render(scene, camera);
+  };
+}
+
+const rotationMatrix = typeof THREE === "undefined" ? null : new THREE.Matrix4();  // without three.js the rest of the panel still works
+function recordRobot(poses, base) {
+  if (typeof THREE === "undefined") return;
+  robot.samples.push({
+    t: performance.now(),
+    base: new THREE.Vector3(...base),
+    positions: poses.map((p) => new THREE.Vector3(p[0], p[1], p[2])),
+    quaternions: poses.map((p) => {
+      rotationMatrix.set(p[3], p[4], p[5], 0, p[6], p[7], p[8], 0, p[9], p[10], p[11], 0, 0, 0, 0, 1);
+      return new THREE.Quaternion().setFromRotationMatrix(rotationMatrix);
+    }),
+  });
+  if (robot.samples.length > 30) robot.samples.shift();
+}
+initView().catch((err) => { $("view-note").textContent = "3D view failed: " + err; });
+
+const source = new EventSource("/events");
+source.onopen = () => { $("conn").textContent = "live"; $("conn").classList.add("live"); };
+source.onerror = () => { $("conn").textContent = "disconnected"; $("conn").classList.remove("live"); };
+source.onmessage = (e) => {
+  state = JSON.parse(e.data);
+  history.push(state.tilt_deg);
+  if (history.length > TRACE_S * HZ) history.shift();
+  trail.push(state.axis);
+  if (trail.length > 90) trail.shift();
+  recordRobot(state.poses, state.base);
+  dirty = true;
+};
+
+// Everything is drawn once per display frame, not once per message.
+let dirty = true;
+function loop(now) {
+  requestAnimationFrame(loop);
+  // The 2D views come first and the robot view is isolated, so one part failing can't blank the others.
+  if (dirty) {
+    dirty = false;
+    drawCompass();
+    drawTrace();
+    if (state) {
+      $("tilt").textContent = state.tilt_deg.toFixed(1);
+      $("speed").textContent = state.forward_mps.toFixed(2);
+      $("falls").textContent = state.falls;
+      if (state.sim_hz !== undefined) $("simhz").textContent = state.sim_hz.toFixed(0);  // older bridges don't send it
+      bar("act-0", state.action[0]);
+      bar("act-1", state.action[1]);
+    }
+  }
+  if (robot.render) {
+    try { robot.render(now); } catch (err) { robot.render = null; console.error("robot view stopped:", err); }
+  }
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

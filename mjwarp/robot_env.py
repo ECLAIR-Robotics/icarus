@@ -12,6 +12,8 @@ from mars_sim_driver.constants import (
     WRIST_CAMERA_FOVY,
 )
 
+from pole import add_pole, hide_pole_from_cameras
+
 ARM_JOINTS = ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]
 DRIVEN_JOINTS = [*ARM_JOINTS, "joint_head"]
 GRIPPER_JOINT = "joint6"
@@ -39,23 +41,27 @@ _SCENE_XML = """
     <worldbody>
         <light type="directional" pos="0 0 3" dir="0.3 0.5 -1" diffuse="0.6 0.6 0.6" ambient="0.35 0.35 0.35"/>
         <geom name="ground" type="plane" size="20 20 0.1" friction="0.9 0.01 0.001" rgba="0.35 0.35 0.35 1"/>
-        <geom name="wall_north" type="box" pos="0 3 0.5" size="3 0.05 0.5"/>
-        <geom name="wall_south" type="box" pos="0 -3 0.5" size="3 0.05 0.5"/>
-        <geom name="wall_east" type="box" pos="3 0 0.5" size="0.05 3 0.5"/>
-        <geom name="wall_west" type="box" pos="-3 0 0.5" size="0.05 3 0.5"/>
-        <geom name="crate" type="box" pos="1.5 1.2 0.25" size="0.25 0.25 0.25" rgba="0.6 0.4 0.2 1"/>
-        <geom name="pillar" type="cylinder" pos="-1.4 -1.0 0.5" size="0.15 0.5" rgba="0.3 0.5 0.7 1"/>
-        <geom name="divider" type="box" pos="-1.0 1.8 0.4" size="0.8 0.05 0.4" euler="0 0 30"/>
     </worldbody>
 </mujoco>
 """
 
+# These are the commands to add walls around the existing map. 
+# <geom name="wall_north" type="box" pos="0 3 0.5" size="3 0.05 0.5"/>
+# <geom name="wall_south" type="box" pos="0 -3 0.5" size="3 0.05 0.5"/>
+# <geom name="wall_east" type="box" pos="3 0 0.5" size="0.05 3 0.5"/>
+# <geom name="wall_west" type="box" pos="-3 0 0.5" size="0.05 3 0.5"/>
+# <geom name="crate" type="box" pos="1.5 1.2 0.25" size="0.25 0.25 0.25" rgba="0.6 0.4 0.2 1"/>
+# <geom name="pillar" type="cylinder" pos="-1.4 -1.0 0.5" size="0.15 0.5" rgba="0.3 0.5 0.7 1"/>
+# <geom name="divider" type="box" pos="-1.0 1.8 0.4" size="0.8 0.05 0.4" euler="0 0 30"/>
 
-def build_model(scene_xml: str = _SCENE_XML) -> mujoco.MjModel:
-    """`scene_xml` is the world the robot is attached to; it must set the same <option> as _SCENE_XML."""
+def build_model(scene_xml: str = _SCENE_XML, pole: bool = False) -> mujoco.MjModel:
+    """`scene_xml` is the world the robot is attached to (must set the same <option> as _SCENE_XML).
+    `pole=True` also mounts the unactuated balancing pole."""
     spec = mujoco.MjSpec.from_string(scene_xml)
     robot_spec = world.load_robot_spec(world.default_urdf_path())
     world.add_planar_base(robot_spec)
+    if pole:
+        add_pole(robot_spec)
     world.tune_contacts(robot_spec)
     spec.attach(robot_spec, frame=spec.worldbody.add_frame(), prefix="robot_")
 
@@ -70,6 +76,8 @@ def build_model(scene_xml: str = _SCENE_XML) -> mujoco.MjModel:
     model = spec.compile()
     world.style_robot_geoms(model)
     _hide_head_from_cameras(model)
+    if pole:
+        hide_pole_from_cameras(model, _CAMERA_HIDDEN_GROUP)
     _make_chassis_frictionless(model)
     _set_home_pose(model)
     _align_drive_with_com(model)
