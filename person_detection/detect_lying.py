@@ -14,6 +14,40 @@ from numpy.typing import NDArray
 PROJECT_DIR = Path(__file__).resolve().parent
 WEIGHTS = PROJECT_DIR / "yolo26s-pose.pt"
 WINDOW = "Lying person detection"
+MIN_TORSO_CONFIDENCE = 0.35
+
+
+class LyingPoseDetector:
+    def __init__(self, weights: Path, imgsz: int, *, require_cuda: bool = False) -> None:
+        os.environ.setdefault("YOLO_CONFIG_DIR", str(PROJECT_DIR / ".ultralytics"))
+        from ultralytics import YOLO
+        from ultralytics.cfg import DEFAULT_CFG_DICT
+
+        cuda = torch.cuda.is_available()
+        engine = weights.suffix.lower() == ".engine"
+        if (engine or require_cuda) and not cuda:
+            raise RuntimeError("CUDA is unavailable. Check that PyTorch matches your JetPack version.")
+        backend = "TensorRT" if engine else "CUDA FP16"
+        self.device_name = f"{torch.cuda.get_device_name(0)} ({backend})" if cuda else "CPU"
+        self._model = YOLO(str(weights), task="pose")
+        self._device = 0 if cuda else "cpu"
+        self._imgsz = imgsz
+        if engine:
+            self._precision = {}
+        elif "quantize" in DEFAULT_CFG_DICT:
+            self._precision = {"quantize": 16 if cuda else 32}
+        else:
+            self._precision = {"half": cuda}
+
+    def detect(self, frame: NDArray[np.uint8]) -> list[tuple[NDArray[np.float32], NDArray[np.float32]]]:
+        result = self._model.predict(
+            frame, device=self._device, imgsz=self._imgsz, conf=0.25, verbose=False, **self._precision
+        )[0]
+        if result.boxes is None or result.keypoints is None:
+            return []
+        boxes = result.boxes.xyxy.cpu().float().numpy()
+        poses = result.keypoints.data.cpu().float().numpy()
+        return [(box, pose) for box, pose in zip(boxes, poses) if is_lying(box, pose)]
 
 
 def capture_frame(camera_index: int) -> NDArray[np.uint8]:
@@ -50,7 +84,7 @@ def is_lying(box: NDArray[np.float32], pose: NDArray[np.float32]) -> bool:
     # COCO orders left and right shoulders at 5–6 and hips at 11–12.
     # Use matched sides so a single visible side works even with occlusion.
     shoulders, hips = pose[5:7], pose[11:13]
-    visible_sides = (shoulders[:, 2] >= 0.35) & (hips[:, 2] >= 0.35)
+    visible_sides = (shoulders[:, 2] >= MIN_TORSO_CONFIDENCE) & (hips[:, 2] >= MIN_TORSO_CONFIDENCE)
     if not visible_sides.any():
         return False
 

@@ -88,16 +88,33 @@ bash stream_jetson.sh --camera 0 --stream-host 0.0.0.0
 
 Open `http://JETSON_LAN_IP:8766/` on your laptop. Use the Jetson's Wi-Fi or Ethernet IP from `hostname -I`. The feed accepts connections from any device that can reach that address and port.
 
-### Use the built-in MARS camera
+### Stream the MARS stereo camera with distances
 
-In the Jetson shell where `ros2 topic list` sees the robot's topics, activate your detector environment and use the existing left-camera compressed image topic:
+In the Jetson shell with the robot's ROS 2 and Zenoh environment loaded, use the built-in rectified color and depth topics:
 
 ```bash
-python detect_lying_video.py --ros-topic /mars/main_camera/left/image_rect_color/compressed \
-    --require-cuda --stream-host 0.0.0.0 --stream-port 8766
+bash stream_jetson.sh --stereo --stream-host 0.0.0.0
 ```
 
-Open `http://JETSON_LAN_IP:8766/` from the laptop. `--ros-topic` accepts a `sensor_msgs/msg/CompressedImage` topic.
+Open `http://JETSON_LAN_IP:8766/` from the laptop. With an SSH tunnel, omit `--stream-host 0.0.0.0` and open `http://127.0.0.1:8766/` instead.
+
+The page lists the depth in meters alongside the video for each numbered lying-person box. It estimates depth along the camera's optical axis using the median of valid stereo pixels around the detected torso. If the matching depth frame is missing or too few torso pixels have valid depth, the page shows **Distance unavailable** for that detection.
+
+`--stereo` uses `/mars/main_camera/left/image_rect_color/compressed` and `/mars/main_camera/depth/image_rect_raw`. The existing `--ros-topic /mars/main_camera/left/image_rect_color/compressed` command also picks up depth automatically. For another rectified ROS color stream, pass its `sensor_msgs/msg/CompressedImage` topic with `--ros-topic` and its aligned `sensor_msgs/msg/Image` topic with `--depth-topic`. The images need matching capture timestamps, optical frames, and dimensions.
+
+### Locate and approach a lying person with Nav2
+
+From `~/icarus`, in the robot's ROS 2 and Zenoh shell, run the script with the same Python environment used by the stream (`person_detection/.venv-jetson/bin/python` if installed there):
+
+```bash
+person_detection/.venv/bin/python mvp/approach_person.py
+```
+
+The script tilts the head to −5° before processing camera frames, including in observation mode. It prints the person's torso XYZ in meters in `odom` and publishes it on `/icarus/mvp/person_xyz`. After three consistent detections it publishes the proposed stand-off pose on `/icarus/mvp/approach_goal`. Stop the video detector before running the approach script on the Jetson to avoid running both YOLO models at once.
+
+With an operator at the Stop control and Innate in map-free or navigation mode, add `--drive` to send one goal to Innate's Nav2 server. The script uses the current navigation mode and a per-run copy of Innate's behavior tree to keep the head at −5° during the approach. The default target leaves 0.05 m between the front of the base footprint and the detected torso, placing the base origin 0.30 m from the torso. The 0.05 m target is smaller than Nav2's configured position tolerances, so the physical stopping distance can vary. The goal must be within 2 m of the robot.
+
+Once the goal is sent, the script keeps the original target in `odom` and uses the base pose to check the stand-off. The approach continues if the person leaves the camera frame. In saved-map mode the script waits for localization before sending a goal and cancels if localization is lost. If Nav2 cannot complete the approach, it reports the failure without running its usual recovery spin or backup. Once Nav2 confirms arrival or confirms the stop at the stand-off limit, the robot plays Innate's built-in whale sound once. A navigation mode change, stale base transform, approach timeout, or Ctrl+C still cancels the goal. After the goal finishes, rerun the script to start a new approach.
 
 ## Recreate the Windows environment
 

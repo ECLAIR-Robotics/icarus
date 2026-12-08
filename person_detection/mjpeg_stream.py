@@ -1,41 +1,112 @@
-"""Serve the latest annotated JPEG over HTTP."""
+"""Serve annotated video and detection distances over HTTP."""
 
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Condition, Thread
+from time import monotonic
+
+
+PAGE = b"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MARS lying-person detector</title>
+<style>
+  body { font: 16px system-ui, sans-serif; margin: 1rem; color: #171c21; background: #f5f7f8; }
+  main { display: grid; grid-template-columns: minmax(0, 960px) 16rem; align-items: start; gap: 1rem; }
+  img { display: block; width: 100%; height: auto; }
+  aside { padding: 1rem; background: white; border: 1px solid #dce2e6;
+          border-radius: 8px; font-variant-numeric: tabular-nums; }
+  h1 { margin: 0 0 .5rem; font-size: 1.1rem; }
+  p, ol { margin: .5rem 0 0; }
+  @media (max-width: 720px) { main { grid-template-columns: minmax(0, 1fr); } }
+</style>
+<main>
+  <img src="/video" alt="MARS live annotated video">
+  <aside aria-labelledby="distance-heading">
+    <h1 id="distance-heading">Camera depth</h1>
+    <p id="status" role="status">Waiting for video.</p>
+    <ol id="distances" hidden></ol>
+  </aside>
+</main>
+<script>
+  const status = document.getElementById('status');
+  const distances = document.getElementById('distances');
+  function render(message, values = []) {
+    if (status.textContent !== message) status.textContent = message;
+    distances.hidden = values.length === 0;
+    distances.replaceChildren(...values.map(value => {
+      const row = document.createElement('li');
+      row.textContent = value === null ? 'Distance unavailable' : `${value.toFixed(2)} m`;
+      return row;
+    }));
+  }
+  async function refresh() {
+    try {
+      const response = await fetch('/status', { cache: 'no-store' });
+      if (!response.ok) throw new Error('Status request failed');
+      const { live, stereo, distances_m } = await response.json();
+      if (!live) render('Waiting for a fresh video frame.');
+      else if (!stereo) render('Stereo depth is unavailable for this source.');
+      else if (!distances_m.length) render('No lying people detected.');
+      else render('Lying people', distances_m);
+    } catch {
+      render('Stream disconnected.');
+    } finally {
+      setTimeout(refresh, 500);
+    }
+  }
+  refresh();
+</script>
+</html>
+"""
 
 
 class MjpegStream:
-    def __init__(self, port: int, host: str = "127.0.0.1") -> None:
+    def __init__(self, port: int, host: str = "127.0.0.1", *, stereo: bool = False) -> None:
         self._condition = Condition()
         self._frame: bytes | None = None
+        self._distances_m: tuple[float | None, ...] = ()
+        self._published_at = 0.0
         self._closed = False
         stream = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 if self.path == "/":
-                    page = (
-                        b'<!doctype html><title>MARS lying-person detector</title>'
-                        b'<img src="/video" alt="MARS live annotated video" '
-                        b'style="max-width:100%;max-height:95vh">'
-                    )
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Content-Length", str(len(page)))
-                    self.end_headers()
-                    self.wfile.write(page)
+                    self.send_body(PAGE, "text/html; charset=utf-8")
                 elif self.path == "/video":
                     stream._send_frames(self)
+                elif self.path == "/status":
+                    with stream._condition:
+                        live = stream._frame is not None and monotonic() - stream._published_at <= 5.0
+                        distances_m = stream._distances_m if live else ()
+                    payload = json.dumps({"live": live, "stereo": stereo, "distances_m": distances_m})
+                    self.send_body(payload.encode("utf-8"), "application/json")
                 else:
                     self.send_error(404)
+
+            def send_body(self, body: bytes, content_type: str) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+                if self.path != "/status" or code != 200:
+                    super().log_request(code, size)
 
         self._server = ThreadingHTTPServer((host, port), Handler)
         self.port = self._server.server_port
         Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
 
-    def publish(self, jpeg: bytes) -> None:
+    def publish(self, jpeg: bytes, distances_m: list[float | None]) -> None:
         with self._condition:
             self._frame = jpeg
+            self._distances_m = tuple(distances_m)
+            self._published_at = monotonic()
             self._condition.notify_all()
 
     def close(self) -> None:
