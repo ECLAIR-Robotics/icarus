@@ -48,10 +48,10 @@ NAV_ACTION = "/internal_navigate_to_pose"
 CHANGE_MODE_SERVICE = "/nav/change_mode"
 GOAL_FRAME = "odom"
 BASE_FRAME = "base_footprint"
-OBSERVATION_TIMEOUT_S = 2.0
-TARGET_TOLERANCE_M = 0.35
+OBSERVATION_TIMEOUT_S = 3.5
+TARGET_TOLERANCE_M = 0.45
 CONFIRMATION_FRAMES = 3
-CONFIRMATION_GAP_S = 0.6
+CONFIRMATION_GAP_S = 2.5
 MAX_APPROACH_M = 2.0
 APPROACH_TIMEOUT_S = 25.0
 MAPFREE_SWITCH_TIMEOUT_S = 45.0
@@ -644,7 +644,8 @@ class PersonApproach(Node):
         base = self._base_position()
         if base is None:
             return
-        goal = stand_off_goal(base, target, self._clearance)
+        clearance = max(self._clearance, 0.55) if self._nav_mode == "mapping" else self._clearance
+        goal = stand_off_goal(base, target, clearance)
         if goal is None:
             return
         if self._motion_blocker(Motion.APPROACH) is not None:

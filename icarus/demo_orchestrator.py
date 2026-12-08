@@ -809,6 +809,9 @@ class DemoOrchestrator:
             return {"ok": True}
 
         if action == "launch":
+            existing = self._procs.get(service)
+            if existing is not None and existing.poll() is None:
+                return {"ok": True, "already_running": True, "pid": existing.pid}
             if service == "vision_rl":
                 if self._service_alive(self.vision_rl_url):
                     return {"ok": True, "already_running": True}
