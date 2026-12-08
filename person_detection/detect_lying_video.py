@@ -1,6 +1,7 @@
-"""Display lying-person detections on a live webcam or video file."""
+"""Display or stream lying-person detections from a webcam or video file."""
 
 import argparse
+import math
 import os
 from pathlib import Path
 from time import perf_counter
@@ -9,6 +10,7 @@ import cv2
 import torch
 
 from detect_lying import PROJECT_DIR, WEIGHTS, is_lying
+from mjpeg_stream import MjpegStream
 
 WINDOW = "Lying person detection - video"
 
@@ -19,25 +21,48 @@ def main() -> None:
     source_options.add_argument("--camera", type=int, default=0, help="Webcam index (default: 0)")
     source_options.add_argument("--video", type=Path, help="Read a video file instead of the webcam")
     parser.add_argument("--imgsz", type=int, default=640, help="Inference size (default: 640)")
+    parser.add_argument("--weights", type=Path, default=WEIGHTS, help="YOLO Pose weights or TensorRT engine")
+    parser.add_argument("--require-cuda", action="store_true", help="Exit if CUDA is unavailable")
+    destination = parser.add_mutually_exclusive_group()
+    destination.add_argument("--output", type=Path, help="Save an annotated MP4 instead of opening a window")
+    destination.add_argument("--stream-port", type=int, help="Serve MJPEG over HTTP")
+    parser.add_argument("--stream-host", help="Stream listen address (default: 127.0.0.1)")
     args = parser.parse_args()
     if args.imgsz <= 0:
         parser.error("--imgsz must be positive")
+    if args.stream_port is not None and not 1 <= args.stream_port <= 65535:
+        parser.error("--stream-port must be between 1 and 65535")
+    if args.stream_host is not None and args.stream_port is None:
+        parser.error("--stream-host requires --stream-port")
+    if args.output is not None:
+        if args.output.suffix.lower() != ".mp4":
+            parser.error("--output must have an .mp4 extension")
+        if args.video is not None and args.video.resolve() == args.output.resolve():
+            parser.error("--output must differ from the input video")
 
     os.environ.setdefault("YOLO_CONFIG_DIR", str(PROJECT_DIR / ".ultralytics"))
     from ultralytics import YOLO
     from ultralytics.cfg import DEFAULT_CFG_DICT
 
     cuda = torch.cuda.is_available()
-    device_name = f"{torch.cuda.get_device_name(0)} (CUDA FP16)" if cuda else "CPU"
+    engine = args.weights.suffix.lower() == ".engine"
+    if (engine or args.require_cuda) and not cuda:
+        parser.exit(1, "CUDA is unavailable. Check that PyTorch matches your JetPack version.\n")
+    backend = "TensorRT" if engine else "CUDA FP16"
+    device_name = f"{torch.cuda.get_device_name(0)} ({backend})" if cuda else "CPU"
     print(f"Inference device: {device_name}", flush=True)
-    model = YOLO(str(WEIGHTS))
-    if "quantize" in DEFAULT_CFG_DICT:
+    model = YOLO(str(args.weights), task="pose")
+    if engine:
+        precision = {}
+    elif "quantize" in DEFAULT_CFG_DICT:
         precision = {"quantize": 16 if cuda else 32}
     else:
         precision = {"half": cuda}
 
     video_source = str(args.video) if args.video is not None else args.camera
     capture = cv2.VideoCapture(video_source)
+    writer = None
+    stream = None
     window_open = False
     frame_count = 0
     started_at = 0.0
@@ -46,6 +71,17 @@ def main() -> None:
             if args.video is not None:
                 parser.exit(1, f"Could not open video: {args.video}\n")
             parser.exit(1, f"Could not open webcam {args.camera}. Check camera access.\n")
+
+        if args.stream_port is not None:
+            host = args.stream_host or "127.0.0.1"
+            try:
+                stream = MjpegStream(args.stream_port, host=host)
+            except OSError as error:
+                parser.exit(1, f"Could not bind stream to {host}:{args.stream_port}: {error}\n")
+            if host == "0.0.0.0":
+                print(f"Streaming on port {stream.port}. Open it using the Jetson's IP address.", flush=True)
+            else:
+                print(f"Streaming on http://{host}:{stream.port}/", flush=True)
 
         while True:
             success, frame = capture.read()
@@ -65,7 +101,7 @@ def main() -> None:
             if result.boxes is not None and result.keypoints is not None:
                 boxes = result.boxes.xyxy.cpu().float().numpy()
                 poses = result.keypoints.data.cpu().float().numpy()
-                for box, pose in zip(boxes, poses, strict=True):
+                for box, pose in zip(boxes, poses):
                     if is_lying(box, pose):
                         x1, y1, x2, y2 = box.round().astype(int).tolist()
                         green = (0, 220, 0)
@@ -81,17 +117,45 @@ def main() -> None:
                             cv2.LINE_AA,
                         )
 
-            if not window_open:
-                cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
-                window_open = True
+            if frame_count == 0:
                 started_at = perf_counter()
-            cv2.imshow(WINDOW, frame)
             frame_count += 1
+            if stream is not None:
+                encoded, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                if encoded:
+                    stream.publish(jpeg.tobytes())
+                continue
+
+            if frame_count == 1:
+                if args.output is None:
+                    cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
+                    window_open = True
+                else:
+                    fps = capture.get(cv2.CAP_PROP_FPS)
+                    height, width = frame.shape[:2]
+                    writer = cv2.VideoWriter(
+                        str(args.output), cv2.VideoWriter_fourcc(*"mp4v"),
+                        fps if math.isfinite(fps) and fps > 0 else 30.0,
+                        (width, height),
+                    )
+                    if not writer.isOpened():
+                        parser.exit(1, f"Could not write video: {args.output}\n")
+            if writer is not None:
+                writer.write(frame)
+                continue
+
+            cv2.imshow(WINDOW, frame)
             key = cv2.pollKey() & 0xFF
             if key in (ord("q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 break
+    except KeyboardInterrupt:
+        pass
     finally:
         capture.release()
+        if stream is not None:
+            stream.close()
+        if writer is not None:
+            writer.release()
         if window_open:
             cv2.destroyAllWindows()
 
