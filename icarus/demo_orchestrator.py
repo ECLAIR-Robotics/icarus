@@ -204,7 +204,7 @@ class CartPoleSim:
         self.lock = threading.Lock()
         self.controller_enabled = True
         self.drive_robot = False       # explicit safety arm switch for physical MARS base
-        self.speed_scale = 0.7         # fraction of (0.4 m/s, 1.0 rad/s)
+        self.speed_scale = 0.85        # fraction of (0.8 m/s, 1.8 rad/s) for slippery floors
         self.last_cmd_vel = [0.0, 0.0] # [linear_x m/s, angular_z rad/s] sent to /cmd_vel_skills
         npz_path = _resolve_cartpole_npz()
         self._ppo_weights: dict[str, np.ndarray] | None = None
@@ -285,7 +285,7 @@ class CartPoleSim:
                 if not self.drive_robot:
                     self.last_cmd_vel = [0.0, 0.0]
             elif ctype == "set_speed_scale":
-                self.speed_scale = max(0.1, min(1.0, float(cmd.get("scale", 0.5))))
+                self.speed_scale = max(0.2, min(1.5, float(cmd.get("scale", 0.85))))
         return {"ok": True, "proxied": False, "drive_robot": self.drive_robot, "speed_scale": self.speed_scale}
 
     def _ppo_infer(self) -> tuple[float, float]:
@@ -372,8 +372,8 @@ class CartPoleSim:
                 self.last_cmd_vel = [0.0, 0.0]
                 return (0.0, 0.0)
             # Drive MARS directly from the PPO policy's (forward, turn) output scaled by speed_scale
-            lin = max(-1.0, min(1.0, float(self.action[0]))) * 0.4 * self.speed_scale
-            ang = max(-1.0, min(1.0, float(self.action[1]))) * 1.0 * self.speed_scale
+            lin = max(-1.0, min(1.0, float(self.action[0]))) * 0.8 * self.speed_scale
+            ang = max(-1.0, min(1.0, float(self.action[1]))) * 1.8 * self.speed_scale
             self.last_cmd_vel = [round(lin, 3), round(ang, 3)]
             return (lin, ang)
 
