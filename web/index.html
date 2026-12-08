@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ICARUS SLAM Monitor</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+  :root{
+    --bg:#f6f8fa; --surface:#fff; --surface-2:#eef2f6; --fg:#101820; --fg-muted:#576775;
+    --border:#d9e1e9; --accent:#0d6e78; --accent-soft:#e2f1f2;
+    --ok:#146b3f; --ok-soft:#e0f2e7; --warn:#8a5600; --warn-soft:#fcf0dc;
+    --crit:#9d2727; --crit-soft:#fbe6e6;
+    --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+    --sans:"IBM Plex Sans",system-ui,-apple-system,sans-serif;
+    color-scheme:light;
+  }
+  @media (prefers-color-scheme:dark){ :root{
+    --bg:#0d1317; --surface:#151d23; --surface-2:#1c262d; --fg:#e6edf3; --fg-muted:#94a3af;
+    --border:#26323a; --accent:#4fd1c5; --accent-soft:#10302f;
+    --ok:#5fd38a; --ok-soft:#102a1b; --warn:#e8b23c; --warn-soft:#2d2412;
+    --crit:#ef8585; --crit-soft:#2e1717; color-scheme:dark; } }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--sans);font-size:14px;
+       line-height:1.5;-webkit-font-smoothing:antialiased}
+  header{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 18px;
+         border-bottom:1px solid var(--border);background:var(--surface)}
+  h1{margin:0;font-size:15px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}
+  h1 small{font-family:var(--mono);font-size:11px;font-weight:400;color:var(--fg-muted);
+           margin-left:8px;letter-spacing:.04em}
+  .grow{flex:1 1 auto}
+  input[type=text]{font-family:var(--mono);font-size:12px;padding:6px 9px;border-radius:6px;
+                   border:1px solid var(--border);background:var(--surface-2);color:var(--fg);width:200px}
+  button{font-family:var(--sans);font-size:13px;font-weight:500;padding:7px 13px;border-radius:7px;
+         border:1px solid var(--border);background:var(--surface-2);color:var(--fg);cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  button.primary{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+  button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+  main{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:14px;padding:14px;
+       height:calc(100% - 57px)}
+  @media (max-width:880px){ main{grid-template-columns:minmax(0,1fr);height:auto} }
+
+  .stage{background:var(--surface);border:1px solid var(--border);border-radius:12px;
+         padding:10px;display:flex;flex-direction:column;min-width:0;min-height:360px}
+  .canvas-wrap{position:relative;flex:1 1 auto;border-radius:8px;overflow:hidden;background:var(--surface-2);min-height:320px}
+  canvas{display:block;width:100%;height:100%;cursor:crosshair}
+  .hint{position:absolute;left:10px;bottom:10px;font-family:var(--mono);font-size:11px;
+        color:var(--fg-muted);background:var(--surface);border:1px solid var(--border);
+        padding:4px 9px;border-radius:6px;pointer-events:none}
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:9px}
+  label.chk{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--fg-muted)}
+
+  aside{display:flex;flex-direction:column;gap:12px;min-width:0;overflow-y:auto}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:13px}
+  .card h2{margin:0 0 10px;font-family:var(--mono);font-size:10.5px;font-weight:500;
+           letter-spacing:.09em;text-transform:uppercase;color:var(--fg-muted)}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:10px;
+       font-family:var(--mono);font-size:12px;padding:3px 0;min-width:0}
+  .row span{color:var(--fg-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row b{font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .pill{font-family:var(--mono);font-size:10px;font-weight:500;letter-spacing:.05em;
+        text-transform:uppercase;padding:2px 8px;border-radius:100px;white-space:nowrap}
+  .pill.ok{color:var(--ok);background:var(--ok-soft)}
+  .pill.warn{color:var(--warn);background:var(--warn-soft)}
+  .pill.crit{color:var(--crit);background:var(--crit-soft)}
+  .pill.idle{color:var(--fg-muted);background:var(--surface-2)}
+  .meter{height:6px;border-radius:3px;background:var(--surface-2);overflow:hidden;margin-top:5px}
+  .meter i{display:block;height:100%;background:var(--accent);width:0;transition:width .3s}
+  .legend{display:grid;gap:6px;font-size:12px}
+  .legend div{display:flex;align-items:center;gap:8px;color:var(--fg-muted)}
+  .sw{width:12px;height:12px;border-radius:3px;border:1px solid var(--border);flex:none}
+  .note{margin:8px 0 0;font-size:12px;color:var(--fg-muted);line-height:1.45}
+  #log{font-family:var(--mono);font-size:11px;display:grid;gap:3px;max-height:150px;
+       overflow-y:auto;align-content:start}
+  #log div{color:var(--fg-muted);word-break:break-word}
+  #log .e{color:var(--crit)} #log .g{color:var(--ok)}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ICARUS SLAM Monitor <small>mapping and navigating at once</small></h1>
+  <span class="grow"></span>
+  <input type="text" id="url" value="ws://localhost:9090" aria-label="rosbridge URL">
+  <button id="conn" class="primary">Connect</button>
+  <span class="pill idle" id="connPill">offline</span>
+</header>
+
+<main>
+  <div class="stage">
+    <div class="canvas-wrap">
+      <canvas id="cv"></canvas>
+      <div class="hint" id="hint">click the map to send a goal</div>
+    </div>
+    <div class="toolbar">
+      <button id="clearTrail">Clear trail</button>
+      <label class="chk"><input type="checkbox" id="showTrail" checked> trail</label>
+      <label class="chk"><input type="checkbox" id="showPlan" checked> Nav2 plan</label>
+      <label class="chk"><input type="checkbox" id="clickGoal" checked> click sends goal</label>
+    </div>
+  </div>
+
+  <aside>
+    <div class="card">
+      <h2>Stack</h2>
+      <div class="row"><span>/nav/current_mode</span><span class="pill idle" id="pMode">—</span></div>
+      <div class="row"><span>slam_navigation</span><span class="pill idle" id="pStatus">—</span></div>
+      <div class="row"><span>map &#8594; odom</span><span class="pill idle" id="pTf">—</span></div>
+      <p class="note" id="claim">Connect to see whether mapping and navigation are
+      running at the same time.</p>
+    </div>
+
+    <div class="card">
+      <h2>Live map</h2>
+      <div class="row"><span>explored</span><b id="mPct">—</b></div>
+      <div class="meter"><i id="mBar"></i></div>
+      <div class="row" style="margin-top:7px"><span>grid</span><b id="mSize">—</b></div>
+      <div class="row"><span>resolution</span><b id="mRes">—</b></div>
+      <div class="row"><span>updates</span><b id="mCount">0</b></div>
+    </div>
+
+    <div class="card">
+      <h2>Robot</h2>
+      <div class="row"><span>x, y</span><b id="rXY">—</b></div>
+      <div class="row"><span>yaw</span><b id="rYaw">—</b></div>
+      <div class="row"><span>Nav2 plan</span><b id="rPlan">—</b></div>
+      <div class="row"><span>goal</span><b id="rGoal">—</b></div>
+    </div>
+
+    <div class="card">
+      <h2>Legend</h2>
+      <div class="legend">
+        <div><i class="sw" id="sFree"></i> mapped free</div>
+        <div><i class="sw" id="sOcc"></i> obstacle</div>
+        <div><i class="sw" id="sUnk"></i> unknown</div>
+        <div><i class="sw" id="sPath"></i> planned path</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Events</h2>
+      <div id="log"></div>
+    </div>
+  </aside>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/roslib@1.3.0/build/roslib.min.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  var cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+  var buf = document.createElement("canvas"), bctx = buf.getContext("2d"), img = null;
+  var ros = null, grid = null, mapCount = 0;
+  var T = { mo: null, ob: null };          // map->odom, odom->base_link
+  var plan = null, goal = null, trail = [];
+  var pubGoal = null;
+
+  var PAL = {
+    light:{ unk:[223,230,237], free:[255,255,255], occ:[20,32,41], trail:"#9aa8b4" },
+    dark: { unk:[26,35,43],    free:[72,88,100],   occ:[216,227,235], trail:"#5b6a76" }
+  };
+  function dark(){ return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches; }
+  function pal(){ return dark() ? PAL.dark : PAL.light; }
+  function cssv(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+
+  function log(msg, kind){
+    var el = document.getElementById("log"), d = document.createElement("div");
+    if (kind) d.className = kind;
+    var t = new Date().toLocaleTimeString();
+    d.textContent = "[" + t + "] " + msg;
+    el.appendChild(d);
+    while (el.children.length > 40) el.removeChild(el.firstChild);
+    el.scrollTop = el.scrollHeight;
+  }
+  function pill(id, text, cls){
+    var e = document.getElementById(id);
+    e.textContent = text; e.className = "pill " + cls;
+  }
+  function yawOf(q){ return Math.atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z)); }
+
+  // pose of base_link in the map frame = (map->odom) composed with (odom->base_link)
+  function robotPose(){
+    if (!T.ob) return null;
+    var o = T.ob;
+    if (!T.mo) return { x:o.x, y:o.y, th:o.th };
+    var c = Math.cos(T.mo.th), s = Math.sin(T.mo.th);
+    return { x: T.mo.x + c*o.x - s*o.y, y: T.mo.y + s*o.x + c*o.y, th: T.mo.th + o.th };
+  }
+
+  function fit(){
+    var w = cv.parentElement.clientWidth, h = cv.parentElement.clientHeight;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cv.width = Math.max(1, Math.round(w*dpr)); cv.height = Math.max(1, Math.round(h*dpr));
+  }
+
+  // map metres -> canvas px, preserving aspect and centring
+  function view(){
+    if (!grid) return null;
+    var gw = grid.info.width, gh = grid.info.height, res = grid.info.resolution;
+    var s = Math.min(cv.width/(gw), cv.height/(gh));
+    return { s:s, ox:(cv.width - gw*s)/2, oy:(cv.height - gh*s)/2,
+             gw:gw, gh:gh, res:res,
+             mx:grid.info.origin.position.x, my:grid.info.origin.position.y };
+  }
+  function toPx(v, x, y){
+    return [ v.ox + ((x - v.mx)/v.res)*v.s,
+             v.oy + (v.gh - (y - v.my)/v.res)*v.s ];
+  }
+  function toMap(v, px, py){
+    return [ v.mx + ((px - v.ox)/v.s)*v.res,
+             v.my + (v.gh - (py - v.oy)/v.s)*v.res ];
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,cv.width,cv.height);
+    var v = view();
+    if (!v){ return; }
+    var P = pal();
+
+    if (img){
+      bctx.putImageData(img, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(buf, v.ox, v.oy, v.gw*v.s, v.gh*v.s);
+      ctx.imageSmoothingEnabled = true;
+    }
+    var acc = cssv("--accent");
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+
+    if (document.getElementById("showTrail").checked && trail.length > 1){
+      ctx.strokeStyle = P.trail; ctx.lineWidth = Math.max(1.2, v.s*0.5);
+      ctx.beginPath();
+      var p0 = toPx(v, trail[0][0], trail[0][1]); ctx.moveTo(p0[0], p0[1]);
+      for (var i=1;i<trail.length;i++){ var p = toPx(v, trail[i][0], trail[i][1]); ctx.lineTo(p[0],p[1]); }
+      ctx.stroke();
+    }
+
+    if (plan && plan.length > 1 && document.getElementById("showPlan").checked){
+      ctx.strokeStyle = acc; ctx.lineWidth = Math.max(2, v.s*0.9);
+      ctx.setLineDash([v.s*3, v.s*2]);
+      ctx.beginPath();
+      var q0 = toPx(v, plan[0][0], plan[0][1]); ctx.moveTo(q0[0], q0[1]);
+      for (var j=1;j<plan.length;j++){ var q = toPx(v, plan[j][0], plan[j][1]); ctx.lineTo(q[0],q[1]); }
+      ctx.stroke(); ctx.setLineDash([]);
+    }
+
+    if (goal){
+      var g = toPx(v, goal[0], goal[1]), r = Math.max(5, v.s*2.6);
+      ctx.strokeStyle = acc; ctx.lineWidth = Math.max(1.6, v.s*0.6);
+      ctx.beginPath(); ctx.arc(g[0], g[1], r, 0, Math.PI*2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(g[0]-r, g[1]); ctx.lineTo(g[0]+r, g[1]);
+      ctx.moveTo(g[0], g[1]-r); ctx.lineTo(g[0], g[1]+r); ctx.stroke();
+    }
+
+    var pose = robotPose();
+    if (pose){
+      var b = toPx(v, pose.x, pose.y), rr = Math.max(5, v.s*3.2);
+      ctx.fillStyle = acc;
+      ctx.beginPath(); ctx.arc(b[0], b[1], rr, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle = dark() ? "#0d1317" : "#ffffff";
+      ctx.lineWidth = Math.max(1.8, rr*0.32);
+      ctx.beginPath(); ctx.moveTo(b[0], b[1]);
+      ctx.lineTo(b[0] + Math.cos(-pose.th)*rr*1.1, b[1] + Math.sin(-pose.th)*rr*1.1);
+      ctx.stroke();
+    }
+  }
+
+  function renderGrid(){
+    var gw = grid.info.width, gh = grid.info.height, d = grid.data, P = pal();
+    if (buf.width !== gw || buf.height !== gh){
+      buf.width = gw; buf.height = gh; img = bctx.createImageData(gw, gh);
+    }
+    var px = img.data, known = 0;
+    for (var cy=0; cy<gh; cy++){
+      for (var cx=0; cx<gw; cx++){
+        var val = d[cy*gw+cx], c;
+        if (val < 0) c = P.unk;
+        else { known++; c = (val >= 50) ? P.occ : P.free; }
+        var o = ((gh-1-cy)*gw + cx)*4;     // ROS grids start bottom-left
+        px[o]=c[0]; px[o+1]=c[1]; px[o+2]=c[2]; px[o+3]=255;
+      }
+    }
+    var pct = 100*known/(gw*gh);
+    document.getElementById("mPct").textContent = pct.toFixed(1) + "%";
+    document.getElementById("mBar").style.width = Math.min(100, pct*2.5) + "%";
+    document.getElementById("mSize").textContent = gw + " x " + gh;
+    document.getElementById("mRes").textContent = grid.info.resolution.toFixed(3) + " m";
+    document.getElementById("mCount").textContent = mapCount;
+  }
+
+  function updateClaim(){
+    var mode = document.getElementById("pMode").textContent;
+    var st = document.getElementById("pStatus").textContent;
+    var el = document.getElementById("claim");
+    if (mode === "mapping" && st === "active"){
+      el.textContent = "Mapping mode with Nav2 active — both at once. Stock Innate OS "
+        + "runs these as alternatives: it cannot be in this state.";
+      el.style.color = "var(--ok)";
+    } else {
+      el.textContent = "Waiting for mapping mode and an active supervisor.";
+      el.style.color = "var(--fg-muted)";
+    }
+  }
+
+  function sub(name, type, cb, opts){
+    var t = new ROSLIB.Topic(Object.assign({ ros:ros, name:name, messageType:type }, opts||{}));
+    t.subscribe(cb);
+    return t;
+  }
+
+  function connect(){
+    var url = document.getElementById("url").value.trim();
+    if (ros){ try{ ros.close(); }catch(e){} ros = null; }
+    pill("connPill", "connecting", "warn");
+    log("connecting to " + url);
+    ros = new ROSLIB.Ros({ url: url });
+
+    ros.on("connection", function(){
+      pill("connPill", "connected", "ok");
+      log("connected to rosbridge", "g");
+      document.getElementById("conn").textContent = "Reconnect";
+
+      sub("/map", "nav_msgs/OccupancyGrid", function(m){
+        grid = m; mapCount++; renderGrid();
+      }, { throttle_rate: 1000, queue_length: 1, compression: "none" });
+
+      sub("/tf", "tf2_msgs/TFMessage", function(m){
+        for (var i=0;i<m.transforms.length;i++){
+          var tr = m.transforms[i];
+          var pair = tr.header.frame_id + ">" + tr.child_frame_id;
+          var val = { x:tr.transform.translation.x, y:tr.transform.translation.y,
+                      th:yawOf(tr.transform.rotation) };
+          if (pair === "map>odom") T.mo = val;
+          else if (pair === "odom>base_link") T.ob = val;
+        }
+      }, { throttle_rate: 100, queue_length: 1 });
+
+      sub("/nav/current_mode", "std_msgs/String", function(m){
+        pill("pMode", m.data, m.data === "mapping" ? "warn" : "idle");
+        updateClaim();
+      });
+
+      sub("/icarus/slam_navigation/status", "std_msgs/String", function(m){
+        var cls = m.data === "active" ? "ok" : (m.data.indexOf("failed") === 0 ? "crit" : "warn");
+        pill("pStatus", m.data, cls);
+        updateClaim();
+      });
+
+      sub("/navigation/plan", "nav_msgs/Path", function(m){
+        plan = m.poses.map(function(p){ return [p.pose.position.x, p.pose.position.y]; });
+        document.getElementById("rPlan").textContent = plan.length + " poses";
+        if (plan.length) log("Nav2 planned " + plan.length + " poses through the live map", "g");
+      }, { throttle_rate: 500, queue_length: 1 });
+
+      pubGoal = new ROSLIB.Topic({ ros: ros, name: "/goal_pose",
+                                   messageType: "geometry_msgs/PoseStamped" });
+      pubGoal.advertise();
+    });
+
+    ros.on("error", function(){ pill("connPill","error","crit"); log("connection error", "e"); });
+    ros.on("close", function(){
+      pill("connPill","offline","idle");
+      pill("pTf","—","idle");
+      log("disconnected");
+    });
+  }
+
+  document.getElementById("conn").addEventListener("click", connect);
+  document.getElementById("clearTrail").addEventListener("click", function(){ trail = []; });
+
+  cv.addEventListener("click", function(e){
+    if (!document.getElementById("clickGoal").checked) return;
+    if (!pubGoal || !grid){ log("not connected", "e"); return; }
+    var v = view(), r = cv.getBoundingClientRect();
+    var px = (e.clientX - r.left) * (cv.width / r.width);
+    var py = (e.clientY - r.top) * (cv.height / r.height);
+    var m = toMap(v, px, py);
+    goal = m;
+    document.getElementById("rGoal").textContent = m[0].toFixed(2) + ", " + m[1].toFixed(2);
+    pubGoal.publish(new ROSLIB.Message({
+      header: { frame_id: "map", stamp: { secs: 0, nsecs: 0 } },
+      pose: { position: { x: m[0], y: m[1], z: 0 },
+              orientation: { x:0, y:0, z:0, w:1 } }
+    }));
+    log("goal sent: " + m[0].toFixed(2) + ", " + m[1].toFixed(2));
+  });
+
+  function tick(){
+    var pose = robotPose();
+    if (pose){
+      document.getElementById("rXY").textContent = pose.x.toFixed(2) + ", " + pose.y.toFixed(2);
+      document.getElementById("rYaw").textContent = pose.th.toFixed(2) + " rad";
+      var last = trail[trail.length-1];
+      if (!last || Math.hypot(pose.x-last[0], pose.y-last[1]) > 0.06) trail.push([pose.x, pose.y]);
+      if (trail.length > 5000) trail.shift();
+    }
+    pill("pTf", T.mo ? "slam_toolbox" : "—", T.mo ? "ok" : "idle");
+    draw();
+    requestAnimationFrame(tick);
+  }
+
+  function swatches(){
+    var P = pal(), a = cssv("--accent");
+    function rgb(c){ return "rgb("+c[0]+","+c[1]+","+c[2]+")"; }
+    document.getElementById("sFree").style.background = rgb(P.free);
+    document.getElementById("sOcc").style.background  = rgb(P.occ);
+    document.getElementById("sUnk").style.background  = rgb(P.unk);
+    document.getElementById("sPath").style.background = a;
+  }
+
+  window.addEventListener("resize", function(){ fit(); });
+  var mq = window.matchMedia("(prefers-color-scheme: dark)");
+  if (mq.addEventListener) mq.addEventListener("change", function(){
+    swatches(); if (grid) renderGrid();
+  });
+
+  fit(); swatches();
+  requestAnimationFrame(tick);
+  connect();
+})();
+</script>
+</body>
+</html>

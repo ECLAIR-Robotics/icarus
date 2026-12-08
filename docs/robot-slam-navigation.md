@@ -82,6 +82,18 @@ If the import is refused by your Foxglove version, build it by hand: a 3D panel
 with display frame `map` and those topics enabled, plus Raw Messages on the two
 topics above.
 
+### A lighter browser view
+
+`web/index.html` is a self-contained page that talks to rosbridge directly --
+no Foxglove account, no install. Open the file in a browser (or serve the repo
+with `python3 -m http.server --bind 127.0.0.1`) and point it at
+`ws://localhost:9090` for the sim, or `ws://<robot>:9090` on MARS.
+
+It draws the live `/map`, the robot's pose composed from `map -> odom` and
+`odom -> base_link`, the Nav2 plan and the trail, and shows `/nav/current_mode`
+beside `/icarus/slam_navigation/status` -- the pair that makes the point.
+Clicking the map publishes a `/goal_pose`.
+
 ### Driving the demo
 
 `slam_demo` performs the whole sequence hands-free, narrating each step so you
