@@ -1,0 +1,944 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ICARUS — Unified Robotics Demo Hub</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111827;
+    --panel-2: #1e293b;
+    --border: #263248;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.4;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 20px;
+    background: #0f172a;
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: 0.4px; }
+  .brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tab {
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    padding: 7px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    transition: all 0.15s;
+  }
+  .tab:hover { color: var(--text); border-color: #475569; }
+  .tab.active { background: #1d4ed8; color: #fff; border-color: #2563eb; }
+  .status-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .pill.ok { color: #86efac; border-color: #166534; background: rgba(34,197,94,0.12); }
+  .pill.warn { color: #fde68a; border-color: #92400e; background: rgba(245,158,11,0.12); }
+  .pill.live { color: #7dd3fc; border-color: #0369a1; background: rgba(56,189,248,0.12); }
+
+  main { max-width: 1460px; margin: 0 auto; padding: 18px 20px 40px; }
+  .view { display: none; }
+  .view.active { display: block; }
+
+  .grid-2 { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; }
+  .grid-2-eq { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 980px) { .grid-2, .grid-2-eq { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .card h2 {
+    margin: 0 0 10px;
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: #cbd5e1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card h3 { margin: 12px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); }
+  .sub { font-size: 12px; color: var(--muted); margin: 0 0 12px; }
+
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .col { display: flex; flex-direction: column; gap: 8px; }
+
+  button.btn {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid #334155;
+    padding: 8px 13px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    transition: all 0.12s;
+  }
+  button.btn:hover { background: #334155; }
+  button.btn.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+  button.btn.primary:hover { background: #1d4ed8; }
+  button.btn.success { background: #15803d; border-color: #22c55e; color: #fff; }
+  button.btn.success:hover { background: #166534; }
+  button.btn.danger { background: #b91c1c; border-color: #ef4444; color: #fff; }
+  button.btn.danger:hover { background: #991b1b; }
+  button.btn.amber { background: #b45309; border-color: #f59e0b; color: #fff; }
+  button.btn.sm { padding: 5px 9px; font-size: 12px; }
+
+  input, select, textarea {
+    background: #0f172a;
+    color: var(--text);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 13px;
+    font-family: inherit;
+    width: 100%;
+  }
+  textarea { resize: vertical; min-height: 76px; }
+  label.field { display: block; font-size: 11px; color: var(--muted); margin: 8px 0 4px; text-transform: uppercase; letter-spacing: 0.4px; }
+
+  .map-wrap {
+    position: relative;
+    background: #0f172a;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 360px;
+  }
+  .map-wrap img {
+    max-width: 100%;
+    max-height: 520px;
+    display: block;
+    cursor: crosshair;
+    image-rendering: pixelated;
+  }
+  .map-hint {
+    position: absolute;
+    bottom: 8px;
+    left: 10px;
+    background: rgba(15,23,42,0.82);
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    color: #cbd5e1;
+    pointer-events: none;
+  }
+
+  .stepper { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .step-chip {
+    padding: 6px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .step-chip.active { background: rgba(56,189,248,0.18); border-color: var(--accent); color: #bae6fd; }
+  .step-chip.done { background: rgba(34,197,94,0.15); border-color: var(--green); color: #86efac; }
+
+  .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .kv { background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .kv .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .kv .v { font-size: 16px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+  .reasoning-box {
+    background: #0f172a;
+    border-left: 3px solid var(--accent);
+    padding: 10px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    color: #e2e8f0;
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #1e293b; vertical-align: top; }
+  th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; }
+  .tag-r { color: #4ade80; font-weight: 700; font-family: monospace; }
+  .tag-c { color: #f87171; font-weight: 700; font-family: monospace; }
+  code.f { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #93c5fd; font-size: 11px; white-space: nowrap; }
+
+  .prior-bars { display: grid; grid-template-columns: repeat(16, 1fr); gap: 4px; height: 92px; align-items: end; background: #0f172a; padding: 10px; border-radius: 8px; border: 1px solid var(--border); }
+  .prior-bar { background: linear-gradient(180deg, #38bdf8, #1d4ed8); border-radius: 3px 3px 0 0; min-height: 3px; transition: height 0.1s; }
+  .prior-bar.hot { background: linear-gradient(180deg, #f87171, #dc2626); }
+
+  .progress-track { height: 10px; background: #0f172a; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+  .progress-fill { height: 100%; background: linear-gradient(90deg, #22c55e, #4ade80); width: 0%; transition: width 0.12s; }
+
+  .log-box {
+    background: #090e1a;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+    max-height: 220px;
+    overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+  }
+  .log-line { padding: 2px 0; border-bottom: 1px solid rgba(30,41,59,0.5); }
+  .log-line .t { color: #64748b; margin-right: 6px; }
+  .log-line .s { color: var(--accent); font-weight: 700; margin-right: 6px; text-transform: uppercase; }
+
+  .dpad { display: grid; grid-template-columns: repeat(3, 46px); gap: 6px; justify-content: center; }
+  .dpad button { height: 42px; font-size: 16px; }
+
+  canvas.vis { width: 100%; background: #090e1a; border: 1px solid var(--border); border-radius: 10px; display: block; }
+  .act-bar-wrap { position: relative; height: 14px; background: #0f172a; border-radius: 6px; border: 1px solid var(--border); overflow: hidden; }
+  .act-bar-mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: #475569; }
+  .act-bar-fill { position: absolute; top: 0; bottom: 0; background: var(--accent); transition: left 0.05s, width 0.05s; }
+  a.ext-link { color: var(--accent); font-size: 12px; text-decoration: none; }
+  a.ext-link:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="dot"></span>
+    <span>ICARUS Demo Hub</span>
+  </div>
+  <nav class="tabs">
+    <button class="tab active" data-view="mission">1. Full Mission (Tandem)</button>
+    <button class="tab" data-view="slam-vlm">2. SLAM + VLM Planner</button>
+    <button class="tab" data-view="distress">3. Distress RL &amp; MVP</button>
+    <button class="tab" data-view="cartpole">4. Cart-Pole Balancer</button>
+  </nav>
+  <div class="status-pills">
+    <span id="pill-ros" class="pill warn">Sim Mode</span>
+    <span id="pill-api" class="pill warn">Claude API: Env Unset</span>
+    <button class="btn danger sm" onclick="missionCmd('abort')">E-STOP</button>
+  </div>
+</header>
+
+<main>
+  <!-- ===================== TAB 1: FULL MISSION (TANDEM) ===================== -->
+  <section id="view-mission" class="view active">
+    <div class="card">
+      <h2>
+        <span>Tandem Pipeline: SLAM + VLM Room Planner &rarr; Distress RL / MVP Person Finder</span>
+        <span id="mission-badge" class="pill live">IDLE</span>
+      </h2>
+      <p class="sub">
+        High-level Claude VLM inspects the top-down SLAM map and sends the next prioritized room waypoint to Nav2
+        (<code>/goal_pose</code>). Upon arrival, the robot hands off to the local person finder (Vision Distress RL GRU policy
+        or MVP YOLO26s-Pose + Nav2) to sweep the room, confirm a lying person, and approach before planning the next room.
+      </p>
+      <div class="stepper" id="mission-stepper">
+        <span class="step-chip" data-step="IDLE">IDLE</span>
+        <span class="step-chip" data-step="VLM_PLANNING">1. VLM Map Planning</span>
+        <span class="step-chip" data-step="NAVIGATING_TO_ROOM">2. Nav2 Drive to Room</span>
+        <span class="step-chip" data-step="LOCAL_SEARCH">3. RL / MVP Room Search</span>
+        <span class="step-chip" data-step="COMPLETE">4. Mission Complete</span>
+      </div>
+      <div class="row">
+        <button class="btn success" onclick="startFullMission()">Start Full Mission</button>
+        <button class="btn amber" onclick="missionCmd('pause')">Pause</button>
+        <button class="btn danger" onclick="missionCmd('abort')">Abort</button>
+        <button class="btn" onclick="missionCmd('reset')">Reset Rooms</button>
+        <span style="margin-left:8px;font-size:12px;color:var(--muted)">Local Finder:</span>
+        <select id="mission-finder" style="width:auto" onchange="setFinderMode(this.value)">
+          <option value="vision_rl">Vision Distress RL (OWL-ViT + GRU)</option>
+          <option value="mvp">MVP (YOLO26s-Pose + Nav2)</option>
+          <option value="both">Both (Tandem)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>
+          <span>Top-Down SLAM Map &amp; Active Waypoint</span>
+          <span style="font-size:11px;color:var(--muted)" id="mission-pose">Robot: (0.00, 0.00) m</span>
+        </h2>
+        <div class="map-wrap">
+          <img id="mission-map-img" src="/api/vlm/map.png" alt="Top-down SLAM map" onclick="clickMapToGoal(event, this)" />
+          <div class="map-hint">Click any free space to send a direct /goal_pose</div>
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="card">
+          <h2>Latest VLM Decision</h2>
+          <div class="kv-grid">
+            <div class="kv"><div class="k">Target Room</div><div class="v" id="m-target">—</div></div>
+            <div class="kv"><div class="k">Waypoint (m)</div><div class="v" id="m-goal">—</div></div>
+            <div class="kv"><div class="k">Planner</div><div class="v" id="m-source" style="font-size:13px">—</div></div>
+            <div class="kv"><div class="k">Local Finder</div><div class="v" id="m-finder" style="font-size:13px">Idle</div></div>
+          </div>
+          <div class="reasoning-box" id="m-reasoning">Click "Start Full Mission" or plan a single waypoint in the SLAM + VLM tab.</div>
+        </div>
+
+        <div class="card">
+          <h2>Mission Event Log</h2>
+          <div class="log-box" id="mission-log"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== TAB 2: SLAM + VLM PLANNER ===================== -->
+  <section id="view-slam-vlm" class="view">
+    <div class="grid-2">
+      <div class="col">
+        <div class="card">
+          <h2>
+            <span>Live Top-Down SLAM Map (Click to Navigate)</span>
+            <span class="row">
+              <a class="ext-link" href="/slam/index.html" target="_blank">Open Sri's SLAM UI &nearr;</a>
+              <a class="ext-link" href="/vlm_static/index.html" target="_blank">Open Static VLM Viewer &nearr;</a>
+            </span>
+          </h2>
+          <div class="kv-grid">
+            <div class="kv"><div class="k">SLAM Status</div><div class="v" id="s-status" style="font-size:13px">—</div></div>
+            <div class="kv"><div class="k">Nav State</div><div class="v" id="s-nav" style="font-size:13px">idle</div></div>
+            <div class="kv"><div class="k">Robot Pose</div><div class="v" id="s-pose" style="font-size:13px">0, 0</div></div>
+            <div class="kv"><div class="k">Active Goal</div><div class="v" id="s-goal" style="font-size:13px">—</div></div>
+          </div>
+          <div class="map-wrap">
+            <img id="slam-map-img" src="/api/vlm/map.png" alt="SLAM Map" onclick="clickMapToGoal(event, this)" />
+            <div class="map-hint">Blue = robot · Yellow crosshair = VLM goal · Click to send /goal_pose</div>
+          </div>
+          <h3>Manual Teleop (<code>/cmd_vel_teleop</code>)</h3>
+          <div class="row" style="justify-content:center;margin-top:6px">
+            <button class="btn sm" onclick="teleop(0, 0.8)">&#8634; Turn L</button>
+            <button class="btn sm primary" onclick="teleop(0.35, 0)">&uarr; Forward</button>
+            <button class="btn sm" onclick="teleop(-0.25, 0)">&darr; Back</button>
+            <button class="btn sm" onclick="teleop(0, -0.8)">Turn R &#8635;</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="card">
+          <h2>Claude VLM High-Level Planner</h2>
+          <label class="field">Claude API Key (optional if <code>ANTHROPIC_API_KEY</code> is set on robot)</label>
+          <input id="vlm-api-key" type="password" placeholder="sk-ant-... (kept in browser memory only)" />
+
+          <div class="grid-2-eq" style="gap:10px">
+            <div>
+              <label class="field">Priority Order</label>
+              <select id="vlm-priority">
+                <option value="fewest_people_first">Fewest People First (Rescue Priority)</option>
+                <option value="nearest_unvisited">Nearest Unvisited Room</option>
+                <option value="most_people_first">Most People First</option>
+                <option value="custom">Custom Room Order</option>
+              </select>
+            </div>
+            <div>
+              <label class="field">Claude Model</label>
+              <select id="vlm-model">
+                <option value="claude-sonnet-4-20250514">claude-sonnet-4-20250514</option>
+                <option value="claude-opus-4-20250514">claude-opus-4-20250514</option>
+                <option value="claude-haiku-4-5-20251001">claude-haiku-4-5-20251001</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="field">Custom Priority Order (comma-separated room IDs, e.g. <code>r3, r1, r4</code>)</label>
+          <input id="vlm-custom-order" type="text" placeholder="Optional: r3, r1, r4" />
+
+          <label class="field">Mission Prompt Sent to VLM with Top-Down SLAM Map</label>
+          <textarea id="vlm-prompt"></textarea>
+
+          <div class="row" style="margin-top:10px">
+            <button class="btn primary" onclick="askVlm(false)">Ask VLM (Preview)</button>
+            <button class="btn success" onclick="askVlm(true)">Ask VLM + Send Goal to Nav2</button>
+            <button class="btn sm" onclick="resetRegions()">Reset Visited</button>
+          </div>
+
+          <h3>VLM Output</h3>
+          <div class="reasoning-box" id="vlm-reasoning">Ready to query Claude Vision or deterministic priority planner.</div>
+        </div>
+
+        <div class="card">
+          <h2>Segmented Rooms &amp; People Memory</h2>
+          <p class="sub">Edit people counts per room to test priority re-ordering live.</p>
+          <table>
+            <thead>
+              <tr><th>Room</th><th>Center (m)</th><th>Status</th><th>People</th><th>Visited</th></tr>
+            </thead>
+            <tbody id="regions-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== TAB 3: DISTRESS RL & MVP ===================== -->
+  <section id="view-distress" class="view">
+    <div class="grid-2">
+      <div class="col">
+        <div class="card">
+          <h2>
+            <span>Local Person Finder: Vision Distress RL &amp; MVP</span>
+            <span id="d-status-pill" class="pill">IDLE</span>
+          </h2>
+          <div class="row" style="margin-bottom:10px">
+            <button class="btn sm" id="btn-mode-rl" onclick="setFinderMode('vision_rl')">Vision Distress RL (OWL-ViT + GRU)</button>
+            <button class="btn sm" id="btn-mode-mvp" onclick="setFinderMode('mvp')">MVP (YOLO26s-Pose + Nav2)</button>
+            <button class="btn sm" id="btn-mode-both" onclick="setFinderMode('both')">Both (Tandem)</button>
+          </div>
+          <div class="row" style="margin-bottom:12px">
+            <button class="btn success" onclick="distressCmd({action:'start'})">Start Room Search</button>
+            <button class="btn danger" onclick="distressCmd({action:'stop'})">Stop</button>
+            <button class="btn amber" onclick="distressCmd({action:'simulate_person'})">Simulate Person Sighting</button>
+          </div>
+
+          <div class="kv-grid">
+            <div class="kv"><div class="k">Active Mode</div><div class="v" id="d-mode" style="font-size:13px">vision_rl</div></div>
+            <div class="kv"><div class="k">MVP State</div><div class="v" id="d-mvp-state" style="font-size:13px">Idle</div></div>
+            <div class="kv"><div class="k">Head Pitch</div><div class="v" id="d-head">15&deg;</div></div>
+            <div class="kv"><div class="k">Person Found</div><div class="v" id="d-found">No</div></div>
+          </div>
+
+          <label class="field">Head Pitch Command (<code>/mars/head/set_position</code>: +15&deg; RL / -5&deg; MVP)</label>
+          <div class="row">
+            <input type="range" id="head-slider" min="-20" max="30" value="15" style="flex:1" onchange="distressCmd({action:'head', deg: Number(this.value)})" />
+            <button class="btn sm" onclick="distressCmd({action:'head', deg:15})">+15&deg; (RL)</button>
+            <button class="btn sm" onclick="distressCmd({action:'head', deg:-5})">-5&deg; (MVP)</button>
+          </div>
+
+          <h3>16-Bin Angular Distress Prior (<code>/icarus/distress/prior</code>, &minus;1 rad to +1 rad)</h3>
+          <div class="prior-bars" id="prior-bars"></div>
+
+          <h3>Arrival Hold Progress (1.0 s still within 0.5 m &amp; &plusmn;0.7 rad)</h3>
+          <div class="progress-track"><div class="progress-fill" id="hold-bar"></div></div>
+
+          <h3>Active Detections</h3>
+          <div id="detections-list" class="sub" style="margin-top:6px">No detections yet.</div>
+        </div>
+      </div>
+
+      <!-- DEDICATED RL POLICY COST / REWARD FUNCTION CARD -->
+      <div class="col">
+        <div class="card" style="border-color:#2563eb">
+          <h2>
+            <span>RL Policy Cost &amp; Reward Function</span>
+            <span class="pill live">mjwarp/vision_env.py</span>
+          </h2>
+          <p class="sub" id="cf-arch" style="margin-bottom:8px"></p>
+          <div class="kv-grid">
+            <div class="kv"><div class="k">Control Rate</div><div class="v">10 Hz</div></div>
+            <div class="kv"><div class="k">Obs / Act Dim</div><div class="v">415 / 2</div></div>
+            <div class="kv"><div class="k">Live Step Total</div><div class="v" id="cf-live-total" style="color:var(--green)">0.00</div></div>
+          </div>
+
+          <h3>Base Navigation Terms (<code>nav_env.py</code>)</h3>
+          <table>
+            <thead><tr><th>Term</th><th>Weight</th><th>Formula</th><th>Live</th></tr></thead>
+            <tbody id="cf-base-tbody"></tbody>
+          </table>
+
+          <h3>Vision Distress Terms (<code>vision_env.py</code>)</h3>
+          <table>
+            <thead><tr><th>Term</th><th>Weight</th><th>Formula</th><th>Live</th></tr></thead>
+            <tbody id="cf-vision-tbody"></tbody>
+          </table>
+
+          <p class="sub" id="cf-ckpt" style="margin-top:10px;margin-bottom:0"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== TAB 4: CART-POLE BALANCER ===================== -->
+  <section id="view-cartpole" class="view">
+    <div class="grid-2">
+      <div class="col">
+        <div class="card">
+          <h2>
+            <span>Cart-Pole Balancer — Live Rod &amp; Mobile Base View</span>
+            <span id="cp-policy-pill" class="pill ok">cartpole_ppo.pt</span>
+          </h2>
+          <canvas id="cp-canvas" class="vis" width="640" height="340"></canvas>
+          <div class="kv-grid" style="margin-top:12px">
+            <div class="kv"><div class="k">Pole Tilt</div><div class="v" id="cp-tilt">0.0&deg;</div></div>
+            <div class="kv"><div class="k">Base Speed</div><div class="v" id="cp-vel">0.00 m/s</div></div>
+            <div class="kv"><div class="k">Falls</div><div class="v" id="cp-falls">0</div></div>
+            <div class="kv"><div class="k">Stabilizer</div><div class="v" id="cp-ctrl" style="color:var(--green)">ON</div></div>
+          </div>
+          <h3>Policy Action Response (Forward / Lateral-Turn)</h3>
+          <div class="col" style="gap:6px">
+            <div class="row" style="justify-content:space-between;font-size:12px"><span>Forward Drive</span><span id="cp-act-f">0.00</span></div>
+            <div class="act-bar-wrap"><div class="act-bar-mid"></div><div class="act-bar-fill" id="cp-bar-f"></div></div>
+            <div class="row" style="justify-content:space-between;font-size:12px"><span>Turn / Lateral Correction</span><span id="cp-act-t">0.00</span></div>
+            <div class="act-bar-wrap"><div class="act-bar-mid"></div><div class="act-bar-fill" id="cp-bar-t"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="card">
+          <h2>Perturb Rod &amp; Test Recovery</h2>
+          <p class="sub">
+            Apply an instant angular kick or sustained tip force in any direction and watch the robot drive under the
+            rod to rebalance. Compatible with <code>Lalith-MjWarp-Test</code>'s <code>mjwarp/web_ui.py</code> (pass
+            <code>--cartpole-url http://localhost:8080</code> to drive the live MuJoCo Warp GPU sim).
+          </p>
+          <div class="row" style="margin-bottom:10px">
+            <button class="btn primary sm" id="cp-mode-kick" onclick="setCpMode('kick')">Kick (Tilt Angle)</button>
+            <button class="btn sm" id="cp-mode-push" onclick="setCpMode('push')">Push (Tip Force)</button>
+            <button class="btn amber sm" onclick="cpCmd({type:'toggle_controller'})">Toggle Stabilizer ON/OFF</button>
+            <button class="btn sm" onclick="cpCmd({type:'reset'})">Reset Pole</button>
+          </div>
+
+          <label class="field" id="cp-mag-label">Kick Magnitude: <strong id="cp-mag-val">18&deg;</strong></label>
+          <input type="range" id="cp-mag" min="4" max="40" step="1" value="18" oninput="updateCpMagLabel()" />
+
+          <div class="grid-2-eq" style="margin-top:14px;align-items:center">
+            <div>
+              <div class="dpad">
+                <button class="btn" onclick="perturbRod(1, 1)">&nwarr;</button>
+                <button class="btn primary" onclick="perturbRod(1, 0)">&uarr;</button>
+                <button class="btn" onclick="perturbRod(1, -1)">&nearr;</button>
+                <button class="btn primary" onclick="perturbRod(0, 1)">&larr;</button>
+                <button class="btn danger" onclick="cpCmd({type:'reset'})" title="Reset">&#8635;</button>
+                <button class="btn primary" onclick="perturbRod(0, -1)">&rarr;</button>
+                <button class="btn" onclick="perturbRod(-1, 1)">&swarr;</button>
+                <button class="btn primary" onclick="perturbRod(-1, 0)">&darr;</button>
+                <button class="btn" onclick="perturbRod(-1, -1)">&searr;</button>
+              </div>
+              <p class="sub" style="text-align:center;margin-top:8px">Click a direction to perturb the rod</p>
+            </div>
+            <div>
+              <canvas id="cp-compass" class="vis" width="220" height="220"></canvas>
+            </div>
+          </div>
+
+          <h3>Tilt Angle Trace (last 10 s)</h3>
+          <canvas id="cp-trace" class="vis" width="460" height="100"></canvas>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+let STATE = null;
+let promptInitialized = false;
+let costCardRendered = false;
+let cpMode = 'kick';
+const tiltHistory = [];
+const compassTrail = [];
+
+// ---- Tab Switching ----
+document.querySelectorAll('.tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('view-' + btn.dataset.view).classList.add('active');
+  });
+});
+
+// ---- API Helpers ----
+async function postJSON(url, body) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  return res.json();
+}
+
+function refreshMaps() {
+  const ts = Date.now();
+  document.getElementById('mission-map-img').src = '/api/vlm/map.png?t=' + ts;
+  document.getElementById('slam-map-img').src = '/api/vlm/map.png?t=' + ts;
+}
+
+async function clickMapToGoal(ev, img) {
+  if (!STATE || !STATE.vlm.map_meta) return;
+  const rect = img.getBoundingClientRect();
+  const nx = (ev.clientX - rect.left) / rect.width;
+  const ny = (ev.clientY - rect.top) / rect.height;
+  const px = nx * STATE.vlm.map_meta.width;
+  const py = ny * STATE.vlm.map_meta.height;
+  await postJSON('/api/slam/goal', { px, py });
+  refreshMaps();
+}
+
+async function teleop(linear, angular) {
+  await postJSON('/api/slam/teleop', { linear, angular });
+  refreshMaps();
+}
+
+async function askVlm(sendGoal) {
+  const customRaw = document.getElementById('vlm-custom-order').value.trim();
+  const customOrder = customRaw ? customRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+  document.getElementById('vlm-reasoning').textContent = 'Querying planner...';
+  const res = await postJSON('/api/vlm/plan', {
+    prompt: document.getElementById('vlm-prompt').value,
+    priority_mode: document.getElementById('vlm-priority').value,
+    custom_priority_order: customOrder,
+    model: document.getElementById('vlm-model').value,
+    api_key: document.getElementById('vlm-api-key').value.trim() || null,
+    use_vlm: true,
+    send_goal: sendGoal,
+  });
+  if (res.decision) {
+    document.getElementById('vlm-reasoning').textContent =
+      `[${res.decision.planner_source}] Target: ${res.decision.target_region || 'DONE'} — ${res.decision.reasoning}`;
+  }
+  refreshMaps();
+}
+
+async function updateRegion(rid, people, visited) {
+  await postJSON('/api/vlm/region', { region_id: rid, people, visited });
+  refreshMaps();
+}
+
+async function resetRegions() {
+  await postJSON('/api/vlm/region', { action: 'reset' });
+  refreshMaps();
+}
+
+async function setFinderMode(mode) {
+  document.getElementById('mission-finder').value = mode;
+  await postJSON('/api/distress/command', { finder_mode: mode });
+}
+
+async function distressCmd(payload) {
+  await postJSON('/api/distress/command', payload);
+}
+
+async function startFullMission() {
+  await postJSON('/api/mission/command', {
+    action: 'start',
+    finder_mode: document.getElementById('mission-finder').value,
+    prompt: document.getElementById('vlm-prompt').value || undefined,
+    priority_mode: document.getElementById('vlm-priority').value,
+    api_key: document.getElementById('vlm-api-key').value.trim() || null,
+    use_vlm: true,
+  });
+  refreshMaps();
+}
+
+async function missionCmd(action) {
+  await postJSON('/api/mission/command', { action });
+  refreshMaps();
+}
+
+// ---- Cart-Pole Controls ----
+function setCpMode(mode) {
+  cpMode = mode;
+  document.getElementById('cp-mode-kick').classList.toggle('primary', mode === 'kick');
+  document.getElementById('cp-mode-push').classList.toggle('primary', mode === 'push');
+  const slider = document.getElementById('cp-mag');
+  if (mode === 'kick') {
+    slider.min = 4; slider.max = 40; slider.step = 1; slider.value = 18;
+  } else {
+    slider.min = 0.2; slider.max = 3.0; slider.step = 0.1; slider.value = 1.5;
+  }
+  updateCpMagLabel();
+}
+
+function updateCpMagLabel() {
+  const v = document.getElementById('cp-mag').value;
+  document.getElementById('cp-mag-label').innerHTML =
+    cpMode === 'kick' ? `Kick Magnitude: <strong>${v}&deg;</strong>` : `Push Force: <strong>${v} N</strong>`;
+}
+
+async function cpCmd(payload) {
+  await postJSON('/api/cartpole/command', payload);
+}
+
+async function perturbRod(fwd, left) {
+  const mag = Number(document.getElementById('cp-mag').value);
+  if (cpMode === 'kick') {
+    await cpCmd({ type: 'kick', forward: fwd, left, deg: mag });
+  } else {
+    const norm = Math.hypot(fwd, left) || 1;
+    await cpCmd({ type: 'push', forward: (fwd / norm) * mag, left: (left / norm) * mag });
+  }
+}
+
+// ---- Rendering ----
+function renderCostCard(cf, live) {
+  if (!costCardRendered) {
+    document.getElementById('cf-arch').textContent = `${cf.architecture} · ${cf.obs_breakdown}`;
+    document.getElementById('cf-ckpt').textContent = cf.checkpoint_summary;
+    const renderRows = (terms) => terms.map(t => `
+      <tr>
+        <td><strong>${t.name}</strong><div style="font-size:11px;color:var(--muted)">${t.description}</div></td>
+        <td class="${t.sign === 'reward' ? 'tag-r' : 'tag-c'}">${t.weight}</td>
+        <td><code class="f">${t.formula}</code></td>
+        <td id="live-term-${t.key}" style="font-family:monospace;font-weight:700">0.00</td>
+      </tr>
+    `).join('');
+    document.getElementById('cf-base-tbody').innerHTML = renderRows(cf.base_terms);
+    document.getElementById('cf-vision-tbody').innerHTML = renderRows(cf.vision_terms);
+    costCardRendered = true;
+  }
+  if (live) {
+    document.getElementById('cf-live-total').textContent = (live.total >= 0 ? '+' : '') + Number(live.total).toFixed(3);
+    for (const [k, v] of Object.entries(live)) {
+      const el = document.getElementById('live-term-' + k);
+      if (el) {
+        el.textContent = (v >= 0 ? '+' : '') + Number(v).toFixed(3);
+        el.style.color = v > 0 ? '#4ade80' : (v < 0 ? '#f87171' : '#94a3b8');
+      }
+    }
+  }
+}
+
+function renderCartPole(cp) {
+  document.getElementById('cp-tilt').textContent = cp.tilt_deg.toFixed(1) + '\u00B0';
+  document.getElementById('cp-vel').textContent = cp.forward_mps.toFixed(2) + ' m/s';
+  document.getElementById('cp-falls').textContent = cp.falls;
+  const ctrlEl = document.getElementById('cp-ctrl');
+  ctrlEl.textContent = cp.controller_enabled ? 'ON' : 'OFF';
+  ctrlEl.style.color = cp.controller_enabled ? '#4ade80' : '#f87171';
+  document.getElementById('cp-policy-pill').textContent = cp.policy_label;
+
+  const setBar = (id, val) => {
+    const el = document.getElementById(id);
+    const pct = Math.min(50, Math.abs(val) * 50);
+    el.style.left = val >= 0 ? '50%' : (50 - pct) + '%';
+    el.style.width = pct + '%';
+    el.style.background = val >= 0 ? '#38bdf8' : '#f59e0b';
+  };
+  document.getElementById('cp-act-f').textContent = cp.action[0].toFixed(2);
+  document.getElementById('cp-act-t').textContent = cp.action[1].toFixed(2);
+  setBar('cp-bar-f', cp.action[0]);
+  setBar('cp-bar-t', cp.action[1]);
+
+  // Main 3D-projected cart-pole view
+  const c = document.getElementById('cp-canvas');
+  const ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+
+  // Moving ground grid
+  const groundY = H * 0.78;
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1;
+  const shift = ((cp.base[0] * 120) % 40 + 40) % 40;
+  for (let x = -shift; x < W; x += 40) {
+    ctx.beginPath(); ctx.moveTo(x, groundY); ctx.lineTo(x, H); ctx.stroke();
+  }
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, groundY); ctx.lineTo(W, groundY); ctx.stroke();
+
+  // Chassis centered horizontally (camera tracks robot)
+  const cx = W * 0.5;
+  const cartW = 104, cartH = 38;
+  ctx.fillStyle = '#1e293b';
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(cx - cartW / 2, groundY - cartH - 10, cartW, cartH, 8);
+  ctx.fill(); ctx.stroke();
+
+  // Wheels
+  ctx.fillStyle = '#475569';
+  [-32, 32].forEach(dx => {
+    ctx.beginPath(); ctx.arc(cx + dx, groundY - 10, 11, 0, Math.PI * 2); ctx.fill();
+  });
+
+  // Pole pivot + rod (project forward tilt horizontally, lateral tilt as slight depth scale)
+  const pivotX = cx, pivotY = groundY - cartH - 12;
+  const polePx = 190;
+  const tipX = pivotX + cp.axis[0] * polePx;
+  const tipY = pivotY - Math.sqrt(Math.max(0.05, 1 - cp.axis[0] * cp.axis[0] - cp.axis[1] * cp.axis[1])) * polePx;
+  ctx.strokeStyle = cp.tilt_deg > 25 ? '#ef4444' : '#fb923c';
+  ctx.lineWidth = 9;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(pivotX, pivotY); ctx.lineTo(tipX, tipY); ctx.stroke();
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath(); ctx.arc(pivotX, pivotY, 6, 0, Math.PI * 2); ctx.fill();
+
+  // Velocity arrow
+  if (Math.abs(cp.forward_mps) > 0.05) {
+    const vx = Math.max(-90, Math.min(90, cp.forward_mps * 45));
+    ctx.strokeStyle = '#22c55e';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(cx, groundY - 28); ctx.lineTo(cx + vx, groundY - 28); ctx.stroke();
+  }
+
+  // 2D Top-Down Pole Compass
+  const cc = document.getElementById('cp-compass');
+  const cctx = cc.getContext('2d');
+  const cw = cc.width, ch = cc.height, cr = cw * 0.42;
+  cctx.clearRect(0, 0, cw, ch);
+  [10, 20, 30, 45].forEach(deg => {
+    cctx.strokeStyle = deg === 45 ? '#7f1d1d' : '#1e293b';
+    cctx.beginPath();
+    cctx.arc(cw / 2, ch / 2, (Math.sin(deg * Math.PI / 180) / Math.sin(45 * Math.PI / 180)) * cr, 0, Math.PI * 2);
+    cctx.stroke();
+  });
+  cctx.strokeStyle = '#334155';
+  cctx.beginPath(); cctx.moveTo(cw / 2, 10); cctx.lineTo(cw / 2, ch - 10); cctx.moveTo(10, ch / 2); cctx.lineTo(cw - 10, ch / 2); cctx.stroke();
+  const px = cw / 2 - (cp.axis[1] / 0.71) * cr;
+  const py = ch / 2 - (cp.axis[0] / 0.71) * cr;
+  compassTrail.push([px, py]);
+  if (compassTrail.length > 60) compassTrail.shift();
+  cctx.strokeStyle = 'rgba(251,146,60,0.45)';
+  cctx.lineWidth = 2;
+  cctx.beginPath();
+  compassTrail.forEach((p, i) => i === 0 ? cctx.moveTo(p[0], p[1]) : cctx.lineTo(p[0], p[1]));
+  cctx.stroke();
+  cctx.fillStyle = cp.tilt_deg > 25 ? '#ef4444' : '#fb923c';
+  cctx.beginPath(); cctx.arc(px, py, 6, 0, Math.PI * 2); cctx.fill();
+
+  // Tilt history trace
+  tiltHistory.push(cp.tilt_deg);
+  if (tiltHistory.length > 140) tiltHistory.shift();
+  const tc = document.getElementById('cp-trace');
+  const tctx = tc.getContext('2d');
+  tctx.clearRect(0, 0, tc.width, tc.height);
+  tctx.strokeStyle = '#38bdf8';
+  tctx.lineWidth = 2;
+  tctx.beginPath();
+  tiltHistory.forEach((deg, i) => {
+    const x = (i / Math.max(1, tiltHistory.length - 1)) * tc.width;
+    const y = tc.height - Math.min(1, deg / 50) * (tc.height - 10) - 5;
+    i === 0 ? tctx.moveTo(x, y) : tctx.lineTo(x, y);
+  });
+  tctx.stroke();
+}
+
+function renderState(s) {
+  STATE = s;
+  const rosPill = document.getElementById('pill-ros');
+  rosPill.textContent = s.ros_connected ? 'ROS 2 Live' : 'Interactive Sim Mode';
+  rosPill.className = 'pill ' + (s.ros_connected ? 'ok' : 'live');
+
+  const apiPill = document.getElementById('pill-api');
+  const hasUiKey = document.getElementById('vlm-api-key').value.trim().length > 0;
+  apiPill.textContent = (s.vlm.has_api_key || hasUiKey) ? 'Claude API: Ready' : 'Claude API: Fallback';
+  apiPill.className = 'pill ' + ((s.vlm.has_api_key || hasUiKey) ? 'ok' : 'warn');
+
+  if (!promptInitialized && s.vlm.prompt) {
+    document.getElementById('vlm-prompt').value = s.vlm.prompt;
+    document.getElementById('vlm-priority').value = s.vlm.priority_mode;
+    promptInitialized = true;
+  }
+
+  // Mission tab
+  document.getElementById('mission-badge').textContent = s.mission.state;
+  document.querySelectorAll('#mission-stepper .step-chip').forEach(el => {
+    el.classList.toggle('active', el.dataset.step === s.mission.state);
+  });
+  const [rx, ry] = s.slam.robot_m;
+  document.getElementById('mission-pose').textContent = `Robot: (${rx.toFixed(2)}, ${ry.toFixed(2)}) m`;
+  const dec = s.vlm.last_decision;
+  document.getElementById('m-target').textContent = dec && dec.target_region ? dec.target_region : '—';
+  document.getElementById('m-goal').textContent = dec && dec.target_m ? `${dec.target_m[0]}, ${dec.target_m[1]}` : '—';
+  document.getElementById('m-source').textContent = dec ? dec.planner_source : '—';
+  document.getElementById('m-finder').textContent = s.distress.active ? `${s.distress.finder_mode} (${s.distress.mvp_state})` : s.distress.mvp_state;
+  if (dec) document.getElementById('m-reasoning').textContent = dec.reasoning;
+
+  document.getElementById('mission-log').innerHTML = s.log.slice().reverse().map(e =>
+    `<div class="log-line"><span class="t">${e.t}</span><span class="s">${e.source}</span>${e.message}</div>`
+  ).join('');
+
+  // SLAM + VLM tab
+  document.getElementById('s-status').textContent = s.slam.status;
+  document.getElementById('s-nav').textContent = s.slam.nav_state;
+  document.getElementById('s-pose').textContent = `${rx.toFixed(2)}, ${ry.toFixed(2)}`;
+  document.getElementById('s-goal').textContent = s.slam.goal_m ? `${s.slam.goal_m[0]}, ${s.slam.goal_m[1]}` : '—';
+
+  document.getElementById('regions-tbody').innerHTML = s.vlm.regions.map(r => `
+    <tr>
+      <td><strong>${r.id}</strong></td>
+      <td>${r.center_m[0]}, ${r.center_m[1]}</td>
+      <td>${r.status}</td>
+      <td>
+        <button class="btn sm" onclick="updateRegion('${r.id}', ${Math.max(0, (r.people || 0) - 1)}, ${r.visited})">-</button>
+        <span style="margin:0 6px;font-weight:700">${r.people === null ? '?' : r.people}</span>
+        <button class="btn sm" onclick="updateRegion('${r.id}', ${(r.people || 0) + 1}, ${r.visited})">+</button>
+      </td>
+      <td>
+        <button class="btn sm ${r.visited ? 'success' : ''}" onclick="updateRegion('${r.id}', ${r.people === null ? 'null' : r.people}, ${!r.visited})">
+          ${r.visited ? 'Visited' : 'Pending'}
+        </button>
+      </td>
+    </tr>
+  `).join('');
+
+  // Distress tab
+  document.getElementById('d-mode').textContent = s.distress.finder_mode;
+  document.getElementById('d-mvp-state').textContent = s.distress.mvp_state;
+  document.getElementById('d-head').textContent = s.distress.head_angle_deg + '\u00B0';
+  document.getElementById('d-found').textContent = s.distress.person_found ? 'YES' : 'No';
+  const dPill = document.getElementById('d-status-pill');
+  dPill.textContent = s.distress.active ? 'SEARCHING' : (s.distress.person_found ? 'PERSON FOUND' : 'IDLE');
+  dPill.className = 'pill ' + (s.distress.person_found ? 'ok' : (s.distress.active ? 'live' : ''));
+  ['vision_rl', 'mvp', 'both'].forEach(m => {
+    const id = m === 'vision_rl' ? 'btn-mode-rl' : (m === 'mvp' ? 'btn-mode-mvp' : 'btn-mode-both');
+    document.getElementById(id).classList.toggle('primary', s.distress.finder_mode === m);
+  });
+
+  document.getElementById('prior-bars').innerHTML = s.distress.prior_bins.map(v => {
+    const pct = Math.min(100, Math.round(v * 100));
+    return `<div class="prior-bar ${v >= 0.4 ? 'hot' : ''}" style="height:${Math.max(4, pct)}%" title="${v.toFixed(2)}"></div>`;
+  }).join('');
+  document.getElementById('hold-bar').style.width = Math.round(s.distress.hold_progress * 100) + '%';
+  document.getElementById('detections-list').innerHTML = s.distress.detections.length
+    ? s.distress.detections.map(d => `<div class="reasoning-box" style="margin-top:6px"><strong>${d.label}</strong> &middot; score <code>${d.score}</code> &middot; dist <code>${d.distance_m} m</code></div>`).join('')
+    : 'No active detections.';
+
+  renderCostCard(s.distress.cost_function, s.distress.live_reward_terms);
+  renderCartPole(s.cartpole);
+}
+
+let mapTick = 0;
+async function poll() {
+  try {
+    const res = await fetch('/api/state');
+    const data = await res.json();
+    renderState(data);
+    mapTick++;
+    if (mapTick % 6 === 0 && (data.slam.nav_state === 'navigating' || data.mission.active)) {
+      refreshMaps();
+    }
+  } catch (e) {}
+}
+
+setInterval(poll, 120);
+poll();
+</script>
+</body>
+</html>

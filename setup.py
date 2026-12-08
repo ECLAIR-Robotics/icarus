@@ -40,6 +40,8 @@ setup(
             'slam_navigation = icarus.slam_navigation:main',
             'slam_demo = icarus.slam_demo:main',
             'slam_contrast = icarus.slam_contrast:main',
+            'vlm_slam_planner = icarus.vlm_slam_planner:main',
+            'demo_orchestrator = icarus.demo_orchestrator:main',
         ],
     },
 )
