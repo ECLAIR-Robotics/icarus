@@ -4,6 +4,13 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Condition, Thread
 from time import monotonic
+from typing import TypedDict
+
+
+class ApproachStatus(TypedDict):
+    state: str
+    target_xyz: tuple[float, float, float] | None
+    distance_m: float | None
 
 
 PAGE = b"""<!doctype html>
@@ -24,6 +31,11 @@ PAGE = b"""<!doctype html>
 <main>
   <img src="/video" alt="MARS live annotated video">
   <aside aria-labelledby="distance-heading">
+    <section id="approach" hidden>
+      <p>State <strong id="state"></strong></p>
+      <p>Target distance <strong id="target-distance"></strong></p>
+      <p>Target position in odom <strong id="target-position"></strong></p>
+    </section>
     <h1 id="distance-heading">Camera depth</h1>
     <p id="status" role="status">Waiting for video.</p>
     <ol id="distances" hidden></ol>
@@ -45,12 +57,21 @@ PAGE = b"""<!doctype html>
     try {
       const response = await fetch('/status', { cache: 'no-store' });
       if (!response.ok) throw new Error('Status request failed');
-      const { live, stereo, distances_m } = await response.json();
+      const { live, stereo, distances_m, approach } = await response.json();
+      if (approach) {
+        document.getElementById('approach').hidden = false;
+        document.getElementById('state').textContent = approach.state;
+        document.getElementById('target-distance').textContent = approach.distance_m === null
+          ? 'Unavailable' : `${approach.distance_m.toFixed(2)} m`;
+        document.getElementById('target-position').textContent = approach.target_xyz === null
+          ? 'Unavailable' : `${approach.target_xyz.map(value => value.toFixed(2)).join(', ')} m`;
+      }
       if (!live) render('Waiting for a fresh video frame.');
       else if (!stereo) render('Stereo depth is unavailable for this source.');
       else if (!distances_m.length) render('No lying people detected.');
       else render('Lying people', distances_m);
     } catch {
+      document.getElementById('approach').hidden = true;
       render('Stream disconnected.');
     } finally {
       setTimeout(refresh, 500);
@@ -68,6 +89,7 @@ class MjpegStream:
         self._frame: bytes | None = None
         self._distances_m: tuple[float | None, ...] = ()
         self._published_at = 0.0
+        self._approach: ApproachStatus | None = None
         self._closed = False
         stream = self
 
@@ -81,7 +103,11 @@ class MjpegStream:
                     with stream._condition:
                         live = stream._frame is not None and monotonic() - stream._published_at <= 5.0
                         distances_m = stream._distances_m if live else ()
-                    payload = json.dumps({"live": live, "stereo": stereo, "distances_m": distances_m})
+                        approach = stream._approach
+                    status = {"live": live, "stereo": stereo, "distances_m": distances_m}
+                    if approach is not None:
+                        status["approach"] = approach
+                    payload = json.dumps(status)
                     self.send_body(payload.encode("utf-8"), "application/json")
                 else:
                     self.send_error(404)
@@ -108,6 +134,10 @@ class MjpegStream:
             self._distances_m = tuple(distances_m)
             self._published_at = monotonic()
             self._condition.notify_all()
+
+    def update_approach(self, status: ApproachStatus) -> None:
+        with self._condition:
+            self._approach = status
 
     def close(self) -> None:
         with self._condition:

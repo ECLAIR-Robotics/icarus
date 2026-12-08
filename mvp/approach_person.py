@@ -1,4 +1,4 @@
-"""Locate a lying person in 3D and optionally approach using MARS Nav2."""
+"""Scan for lying people and optionally approach them using MARS Nav2."""
 
 import argparse
 import json
@@ -7,6 +7,9 @@ import signal
 import subprocess
 import sys
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -36,6 +39,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "person_detection"))
 from detect_lying import LyingPoseDetector, WEIGHTS
 from detect_lying_video import torso_depth_sample
+from mjpeg_stream import MjpegStream
 from ros_camera import MARS_COLOR_TOPIC, MARS_DEPTH_TOPIC, decode_depth
 
 CAMERA_INFO_TOPIC = "/mars/main_camera/left/camera_info"
@@ -47,6 +51,10 @@ TARGET_TOLERANCE_M = 0.35
 CONFIRMATION_FRAMES = 3
 MAX_APPROACH_M = 2.0
 APPROACH_TIMEOUT_S = 25.0
+SEARCH_STEP_RAD = math.radians(12.0)
+SEARCH_TIMEOUT_S = 4.0
+SEARCH_PAUSE_S = 0.75
+TARGET_REARM_S = 3.0
 DEFAULT_CLEARANCE_M = 0.05
 MIN_CLEARANCE_M = 0.05
 HEAD_ANGLE_DEG = -5
@@ -55,6 +63,19 @@ HEAD_SETTLE_TIMEOUT_S = 6.0
 FRONT_OVERHANG_M = 0.25
 ACTIVE_GOAL_STATES = (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING, GoalStatus.STATUS_CANCELING)
 LOCALIZED_STATES = ("localized", "localized_low_confidence")
+
+
+class Motion(Enum):
+    SEARCH = "search"
+    APPROACH = "approach"
+
+
+@dataclass
+class CameraObservation:
+    stamp_ns: int
+    jpeg: bytes | None
+    distances_m: list[float | None]
+    points: list[PointStamped]
 
 
 def prepare_navigation_trees(source: Path, output_dir: Path) -> dict[str, Path]:
@@ -92,6 +113,19 @@ def prepare_navigation_trees(source: Path, output_dir: Path) -> dict[str, Path]:
         path = output_dir / f"approach_{mode}.xml"
         tree.write(path, encoding="utf-8", xml_declaration=True)
         paths[mode] = path
+
+    stock_tree = ElementTree.parse(source)
+    spin = stock_tree.find(".//Spin")
+    if spin is None:
+        raise ValueError("Innate's navigation tree is missing the Spin behavior")
+    root = ElementTree.Element("root", {**stock_tree.getroot().attrib, "main_tree_to_execute": "PersonSearch"})
+    search_tree = ElementTree.SubElement(root, "BehaviorTree", ID="PersonSearch")
+    spin.set("spin_dist", str(SEARCH_STEP_RAD))
+    spin.set("time_allowance", str(SEARCH_TIMEOUT_S))
+    spin.set("is_recovery", "false")
+    search_tree.append(spin)
+    paths["search"] = output_dir / "person_search.xml"
+    ElementTree.ElementTree(root).write(paths["search"], encoding="utf-8", xml_declaration=True)
     return paths
 
 
@@ -136,28 +170,40 @@ def stand_off_goal(base: Point, target: Point, clearance: float) -> PoseStamped 
 
 class PersonApproach(Node):
     def __init__(
-        self, detector: LyingPoseDetector, clearance: float, navigation_trees: dict[str, Path] | None = None
+        self, detector: LyingPoseDetector, clearance: float, stream: MjpegStream,
+        navigation_trees: dict[str, Path] | None = None,
     ) -> None:
         super().__init__("icarus_mvp_person_approach")
         self._detector = detector
         self._clearance = clearance
+        self._stream = stream
         self._navigation_trees = navigation_trees or {}
         self._nav_mode: str | None = None
         self._localization: str | None = None
         self._tf = Buffer()
         self._listener = TransformListener(self._tf, self)
         self._worker = ThreadPoolExecutor(max_workers=1)
-        self._inference: Future[PointStamped | None] | None = None
+        self._inference: Future[CameraObservation | None] | None = None
         self._seen_ns = 0
+        self._observed_ns = 0
+        self._last_sync_at = monotonic()
         self._last_valid_ns = 0
         self._anchor: Point | None = None
         self._confirmations = 0
+        self._visible_target: Point | None = None
+        self._handled_target: Point | None = None
+        self._handled_seen_at = 0.0
+        self._hold_search = False
+        self._next_search_at = 0.0
         self._detection_sound: Thread | None = None
         self._closing = False
+        self._shutdown_code = 0
         self.exit_code: int | None = None
 
         self._nav = ActionClient(self, NavigateToPose, NAV_ACTION) if navigation_trees else None
         self._nav_idle = True
+        self._nav_ready_at: float | None = None
+        self._motion: Motion | None = None
         self._goal_response: RosFuture | None = None
         self._handle: ClientGoalHandle | None = None
         self._result: RosFuture | None = None
@@ -194,13 +240,14 @@ class PersonApproach(Node):
         ]
         self._sync = message_filters.TimeSynchronizer(subscriptions, 12)
         self._sync.registerCallback(self._on_stereo)
+        subscriptions[0].registerCallback(self._on_color)
         self.create_timer(0.1, self._tick)
 
     def _nav_status(self, message: GoalStatusArray) -> None:
         self._nav_idle = not any(status.status in ACTIVE_GOAL_STATES for status in message.status_list)
 
     def _on_nav_mode(self, message: String) -> None:
-        if self._nav_mode is not None and self._nav_mode != message.data and self._committed_target is not None:
+        if self._nav_mode is not None and self._nav_mode != message.data and self._motion is not None:
             self.request_stop("Innate navigation mode changed")
         self._nav_mode = message.data
 
@@ -208,7 +255,7 @@ class PersonApproach(Node):
         self._localization = message.data
         if (
             self._nav_mode == "navigation" and self._localization not in LOCALIZED_STATES
-            and self._committed_target is not None
+            and self._motion is not None
         ):
             self.request_stop(f"Innate lost map localization ({message.data})")
 
@@ -248,38 +295,55 @@ class PersonApproach(Node):
         return stamp_ns > 0 and 0 <= self.get_clock().now().nanoseconds - stamp_ns <= OBSERVATION_TIMEOUT_S * 1e9
 
     def _on_stereo(self, color: CompressedImage, depth: Image, info: CameraInfo) -> None:
-        if (
-            not self._head_ready_ns or self._closing or self.exit_code is not None
-            or self._committed_target is not None or self._inference is not None
-        ):
+        self._last_sync_at = monotonic()
+        self._queue_image(color, depth, info)
+
+    def _on_color(self, color: CompressedImage) -> None:
+        if monotonic() - self._last_sync_at >= 0.25:
+            self._queue_image(color, None, None)
+
+    def _queue_image(self, color: CompressedImage, depth: Image | None, info: CameraInfo | None) -> None:
+        if self._closing or self.exit_code is not None or self._inference is not None:
             return
         stamp_ns = Time.from_msg(color.header.stamp).nanoseconds
-        if not self._fresh(stamp_ns) or stamp_ns <= max(self._seen_ns, self._head_ready_ns):
+        if not self._fresh(stamp_ns) or stamp_ns <= self._seen_ns:
             return
         self._seen_ns = stamp_ns
-        self._inference = self._worker.submit(self._locate, color, depth, info)
+        self._inference = self._worker.submit(self._locate, color, depth, info, stamp_ns)
 
-    def _locate(self, color: CompressedImage, depth: Image, info: CameraInfo) -> PointStamped | None:
-        if not (color.data and color.header.frame_id == depth.header.frame_id == info.header.frame_id
-                and color.header.frame_id):
+    def _locate(
+        self, color: CompressedImage, depth: Image | None, info: CameraInfo | None, stamp_ns: int,
+    ) -> CameraObservation | None:
+        if not color.data:
             return None
         frame = cv2.imdecode(np.frombuffer(color.data, dtype=np.uint8), cv2.IMREAD_COLOR)
-        if frame is None or frame.shape[:2] != (depth.height, depth.width) or (
-            depth.height, depth.width
-        ) != (info.height, info.width):
+        if frame is None:
             return None
-        people = self._detector.detect(frame)
-        if len(people) != 1:
-            return None
-        meters = decode_depth(depth)
-        if meters is None:
-            return None
-        box, pose = people[0]
-        sample = torso_depth_sample(meters, box, pose)
-        if sample is None:
-            return None
-        point = optical_point(sample, info)
-        return PointStamped(header=color.header, point=point) if point is not None else None
+        meters = None
+        if (
+            depth is not None and info is not None and color.header.frame_id
+            and color.header.frame_id == depth.header.frame_id == info.header.frame_id
+            and frame.shape[:2] == (depth.height, depth.width) == (info.height, info.width)
+        ):
+            meters = decode_depth(depth)
+
+        distances: list[float | None] = []
+        points: list[PointStamped] = []
+        for number, (box, pose) in enumerate(self._detector.detect(frame), start=1):
+            sample = torso_depth_sample(meters, box, pose) if meters is not None else None
+            distance = sample[2] if sample is not None else None
+            distances.append(distance)
+            if sample is not None and info is not None:
+                point = optical_point(sample, info)
+                if point is not None:
+                    points.append(PointStamped(header=color.header, point=point))
+            x1, y1, x2, y2 = box.round().astype(int).tolist()
+            green = (0, 220, 0)
+            label = f"{number}. Lying down" + (f" {distance:.2f} m" if distance is not None else "")
+            cv2.rectangle(frame, (x1, y1), (x2, y2), green, 2)
+            cv2.putText(frame, label, (x1, max(20, y1 - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, green, 2, cv2.LINE_AA)
+        ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        return CameraObservation(stamp_ns, jpeg.tobytes() if ok else None, distances, points)
 
     def _base_position(self) -> Point | None:
         try:
@@ -291,33 +355,66 @@ class PersonApproach(Node):
             return None
         return Point(x=t.x, y=t.y, z=t.z)
 
-    def _handle_observation(self, optical: PointStamped) -> None:
-        stamp = Time.from_msg(optical.header.stamp)
-        if not self._fresh(stamp.nanoseconds):
+    def _handle_observation(self, observation: CameraObservation) -> None:
+        self._visible_target = None
+        self._hold_search = bool(observation.distances_m)
+        if not observation.points:
             self._confirmations = 0
             return
+        stamp = Time.from_msg(observation.points[0].header.stamp)
         try:
-            tf = self._tf.lookup_transform(GOAL_FRAME, optical.header.frame_id, stamp)
+            tf = self._tf.lookup_transform(GOAL_FRAME, observation.points[0].header.frame_id, stamp)
         except TransformException as error:
             self._confirmations = 0
             self.get_logger().warn(f"Camera transform unavailable: {error}", throttle_duration_sec=3.0)
             return
-        world = do_transform_point(optical, tf)
-        world.header.stamp = optical.header.stamp
-        target = world.point
-        if not all(map(math.isfinite, (target.x, target.y, target.z))):
+        targets = []
+        for optical in observation.points:
+            world = do_transform_point(optical, tf)
+            world.header.stamp = optical.header.stamp
+            point = world.point
+            if all(map(math.isfinite, (point.x, point.y, point.z))):
+                targets.append(world)
+        if not targets:
             self._confirmations = 0
             return
+        base = self._base_position()
+        if base is not None:
+            targets.sort(key=lambda world: math.hypot(world.point.x - base.x, world.point.y - base.y))
+        world = targets[0]
+        target = world.point
+        goal = None
+        now = monotonic()
+        handled = self._handled_target
+        if handled is not None and now - self._handled_seen_at >= TARGET_REARM_S:
+            self._handled_target = handled = None
+        if handled is not None and any(not self._shifted(item.point, handled) for item in targets):
+            self._handled_seen_at = now
+        if base is not None:
+            self._hold_search = False
+            for item in targets:
+                point = item.point
+                if handled is not None and not self._shifted(point, handled):
+                    continue
+                if not -0.15 <= point.z - base.z <= 0.65:
+                    continue
+                goal = stand_off_goal(base, point, self._clearance)
+                if goal is not None:
+                    world, target = item, point
+                    self._hold_search = True
+                    break
+        self._visible_target = target
         self._xyz.publish(world)
         self.get_logger().info(
             f"Person in {GOAL_FRAME}: x={target.x:.2f}, y={target.y:.2f}, z={target.z:.2f} m",
             throttle_duration_sec=1.0,
         )
 
-        base = self._base_position()
-        if base is None or not -0.15 <= target.z - base.z <= 0.65:
+        if goal is None:
             self._confirmations = 0
             return
+        if self._motion is Motion.SEARCH:
+            self.request_stop("Pausing the scan to confirm a target")
         if self._anchor is None or self._shifted(self._anchor, target) or not self._fresh(self._last_valid_ns):
             self._anchor = target
             self._confirmations = 0
@@ -325,61 +422,107 @@ class PersonApproach(Node):
         self._confirmations += 1
         if self._confirmations < CONFIRMATION_FRAMES:
             return
-        if self._detection_sound is None:
-            self._detection_sound = Thread(target=self._play_detection_sound, name="steam-train-alert")
-            self._detection_sound.start()
-        goal = stand_off_goal(base, target, self._clearance)
-        if goal is None:
-            return
         goal.header.stamp = self.get_clock().now().to_msg()
         self._proposal.publish(goal)
         if self._nav is None:
+            if self._detection_sound is None:
+                self._start_detection_sound()
             self.get_logger().info(
                 f"Proposed stand-off goal: x={goal.pose.position.x:.2f}, y={goal.pose.position.y:.2f} m",
                 throttle_duration_sec=1.0,
             )
-        elif self._nav_mode == "navigation" and self._localization not in LOCALIZED_STATES:
-            self.get_logger().warn("Waiting for Innate to localize on the saved map", throttle_duration_sec=3.0)
-        elif self._nav_mode in self._navigation_trees and self._nav.server_is_ready() and self._nav_idle:
-            tree = str(self._navigation_trees[self._nav_mode])
-            self._goal_response = self._nav.send_goal_async(NavigateToPose.Goal(pose=goal, behavior_tree=tree))
+        elif self._motion is None and self._ready_to_move() and self._nav_mode is not None:
+            self._start_motion(Motion.APPROACH, goal, self._navigation_trees[self._nav_mode], APPROACH_TIMEOUT_S)
             self._committed_target = target
-            self._nav_deadline = monotonic() + APPROACH_TIMEOUT_S
+            self._start_detection_sound()
             self.get_logger().info(
                 f"Sent {self._nav_mode} goal ({goal.pose.position.x:.2f}, {goal.pose.position.y:.2f}) "
                 f"in {GOAL_FRAME} with {self._clearance:.2f} m stand-off"
             )
-        else:
-            self.get_logger().info("Waiting for idle Innate Nav2 in map-free or navigation mode", throttle_duration_sec=3.0)
 
     @staticmethod
     def _shifted(first: Point, second: Point) -> bool:
         return math.hypot(first.x - second.x, first.y - second.y) > TARGET_TOLERANCE_M
 
+    def _ready_to_move(self) -> bool:
+        return (
+            self._nav_ready_at is not None and monotonic() - self._nav_ready_at >= 1.0
+            and self._nav_idle and self._nav_mode in ("mapfree", "navigation")
+            and (self._nav_mode != "navigation" or self._localization in LOCALIZED_STATES)
+        )
+
+    def _start_motion(self, motion: Motion, goal: PoseStamped, tree: Path, timeout: float) -> None:
+        if self._nav is None or self._motion is not None:
+            raise RuntimeError("Cannot start overlapping navigation actions")
+        self._goal_response = self._nav.send_goal_async(NavigateToPose.Goal(pose=goal, behavior_tree=str(tree)))
+        self._motion = motion
+        self._nav_deadline = monotonic() + timeout
+
     def _tick(self) -> None:
+        self._step()
+        target = self._committed_target if self._motion is Motion.APPROACH else self._visible_target
+        if self._motion is not Motion.APPROACH and not self._fresh(self._observed_ns):
+            target = None
+        base = self._base_position() if target is not None else None
+        self._stream.update_approach({
+            "state": "Approach" if self._motion is Motion.APPROACH else "Detection",
+            "target_xyz": None if target is None else (target.x, target.y, target.z),
+            "distance_m": None if target is None or base is None else math.hypot(target.x - base.x, target.y - base.y),
+        })
+
+    def _step(self) -> None:
         if self.exit_code is not None:
             return
         self._poll_nav()
-        if self.exit_code is not None or self._closing or self._cancel_deadline:
+        if self.exit_code is not None or self._closing:
             return
-        if self._committed_target is not None:
-            self._monitor_approach(self._committed_target)
-            return
+        if self._nav is not None and self._nav.server_is_ready():
+            if self._nav_ready_at is None:
+                self._nav_ready_at = monotonic()
+        else:
+            self._nav_ready_at = None
         if not self._head_ready_ns:
             self._set_startup_head()
-            return
         if self._inference is not None and self._inference.done():
             inference, self._inference = self._inference, None
             try:
                 observation = inference.result()
             except (RuntimeError, ValueError, OSError, cv2.error) as error:
                 self.get_logger().error(f"Inference failed: {error}")
-                self.exit_code = 1
+                self.request_stop("Stopping after an inference failure", exit_code=1)
                 return
-            if observation is None:
-                self._confirmations = 0
+            if observation is not None and self._fresh(observation.stamp_ns):
+                if observation.jpeg is not None:
+                    self._stream.publish(observation.jpeg, observation.distances_m)
+                if self._head_ready_ns and observation.stamp_ns > self._head_ready_ns:
+                    self._observed_ns = observation.stamp_ns
+                    if self._motion is not Motion.APPROACH:
+                        self._handle_observation(observation)
             else:
-                self._handle_observation(observation)
+                self._confirmations = 0
+        if self._cancel_deadline:
+            return
+        if self._motion is Motion.APPROACH and self._committed_target is not None:
+            self._monitor_approach(self._committed_target)
+        elif self._motion is Motion.SEARCH:
+            if self._hold_search:
+                self.request_stop("Pausing the scan for a detection")
+            elif not self._fresh(self._observed_ns) or self._base_position() is None:
+                self.request_stop("Camera or base pose became stale during search")
+            elif monotonic() >= self._nav_deadline:
+                self.request_stop("Search turn timed out")
+        elif (
+            not self._hold_search and self._fresh(self._observed_ns) and self._ready_to_move()
+            and monotonic() >= self._next_search_at
+        ):
+            base = self._base_position()
+            if base is not None:
+                goal = PoseStamped()
+                goal.header.frame_id = GOAL_FRAME
+                goal.header.stamp = self.get_clock().now().to_msg()
+                goal.pose.position = base
+                goal.pose.orientation.w = 1.0
+                self._start_motion(Motion.SEARCH, goal, self._navigation_trees["search"], SEARCH_TIMEOUT_S + 2.0)
 
     def _monitor_approach(self, target: Point) -> None:
         if monotonic() >= self._nav_deadline:
@@ -399,8 +542,8 @@ class PersonApproach(Node):
                 return
             handle = response.result()
             if not handle.accepted:
-                self.get_logger().error("Innate Nav2 rejected the goal")
-                self.exit_code = 1
+                self.get_logger().warn("Innate Nav2 rejected the goal")
+                self._finish_motion(retry_delay=2.0)
                 return
             self._handle = handle
             self._result = handle.get_result_async()
@@ -415,17 +558,17 @@ class PersonApproach(Node):
                 GoalStatus.STATUS_CANCELED, GoalStatus.STATUS_SUCCEEDED,
             )
             if reached_goal or stopped_at_limit:
-                self.get_logger().info("Robot stopped at the stand-off goal")
-                self.exit_code = 0
+                if self._motion is Motion.APPROACH:
+                    self.get_logger().info("Robot stopped at the stand-off goal; resuming detection")
             elif result.status == GoalStatus.STATUS_CANCELED:
-                self.get_logger().info("Nav2 confirmed the approach was canceled")
-                self.exit_code = 1
+                self.get_logger().info("Nav2 confirmed the motion was canceled")
+                if not self._cancel_deadline:
+                    self._closing = True
             elif result.status == GoalStatus.STATUS_ABORTED:
-                self.get_logger().warn("Nav2 aborted the approach. Check its planner and controller logs for the cause.")
-                self.exit_code = 1
+                self.get_logger().warn("Nav2 aborted the motion. Check its planner or behavior server logs.")
             else:
                 self.get_logger().warn(f"Nav2 finished with action status {result.status}")
-                self.exit_code = 1
+            self._finish_motion(retry_delay=2.0 if result.status == GoalStatus.STATUS_ABORTED else SEARCH_PAUSE_S)
             return
         if not self._cancel_deadline:
             return
@@ -441,6 +584,35 @@ class PersonApproach(Node):
         if self._handle is not None and not self._cancel_acknowledged and now - self._last_cancel >= 1.0:
             self._cancel_response = self._handle.cancel_goal_async()
             self._last_cancel = now
+
+    def _finish_motion(self, retry_delay: float) -> None:
+        now = monotonic()
+        if self._motion is Motion.APPROACH:
+            self._handled_target = self._committed_target
+            self._handled_seen_at = now
+            self._visible_target = None
+            self._hold_search = False
+            self._observed_ns = 0
+            self._confirmations = 0
+            self._anchor = None
+        self._motion = None
+        self._committed_target = None
+        self._goal_response = None
+        self._result = None
+        self._handle = None
+        self._cancel_deadline = 0.0
+        self._cancel_response = None
+        self._cancel_acknowledged = False
+        self._last_cancel = 0.0
+        self._stopped_at_stand_off = False
+        self._next_search_at = now + retry_delay
+        if self._closing:
+            self.exit_code = self._shutdown_code
+
+    def _start_detection_sound(self) -> None:
+        if self._detection_sound is None or not self._detection_sound.is_alive():
+            self._detection_sound = Thread(target=self._play_detection_sound, name="steam-train-alert")
+            self._detection_sound.start()
 
     def _play_detection_sound(self) -> None:
         try:
@@ -463,19 +635,21 @@ class PersonApproach(Node):
         except (ImportError, OSError, subprocess.SubprocessError) as error:
             self.get_logger().warn(f"Could not play the steam-train alert: {error}")
 
-    def request_stop(self, reason: str, *, at_stand_off: bool = False) -> None:
+    def request_stop(self, reason: str, *, at_stand_off: bool = False, exit_code: int | None = None) -> None:
+        if exit_code is not None:
+            self._closing = True
+            self._shutdown_code = exit_code
         if self.exit_code is not None or self._cancel_deadline:
             return
         self.get_logger().warn(reason)
-        if self._committed_target is None:
-            self.exit_code = 0
-        else:
+        if self._motion is not None:
             self._stopped_at_stand_off = at_stand_off
             self._cancel_deadline = monotonic() + 5.0
+        elif self._closing:
+            self.exit_code = self._shutdown_code
 
     def close(self) -> None:
-        self._closing = True
-        self.request_stop("Stopping the approach script")
+        self.request_stop("Stopping the approach script", exit_code=self._shutdown_code)
         while self.exit_code is None and rclpy.ok():
             rclpy.spin_once(self, timeout_sec=0.1)
         self._worker.shutdown(wait=False, cancel_futures=True)
@@ -485,16 +659,20 @@ class PersonApproach(Node):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--drive", action="store_true", help="Send one Nav2 goal after confirming one person")
+    parser.add_argument("--drive", action="store_true", help="Enable search turns and person approaches")
     parser.add_argument(
         "--stand-off", type=float, default=DEFAULT_CLEARANCE_M,
         help=f"Clearance from the front of the base to the torso in meters (default: {DEFAULT_CLEARANCE_M})",
     )
     parser.add_argument("--weights", type=Path, default=WEIGHTS)
     parser.add_argument("--imgsz", type=int, default=640)
+    parser.add_argument("--stream-port", type=int, default=8766, help="Annotated video HTTP port (default: 8766)")
+    parser.add_argument("--stream-host", default="127.0.0.1", help="HTTP listen address (default: 127.0.0.1)")
     args = parser.parse_args()
     if not math.isfinite(args.stand_off) or args.stand_off < MIN_CLEARANCE_M or args.imgsz <= 0:
         parser.error(f"Use a stand-off of at least {MIN_CLEARANCE_M} m and a positive image size")
+    if not 1 <= args.stream_port <= 65535:
+        parser.error("--stream-port must be between 1 and 65535")
     try:
         detector = LyingPoseDetector(args.weights, args.imgsz, require_cuda=args.drive)
     except (RuntimeError, OSError) as error:
@@ -517,22 +695,28 @@ def main() -> int:
             except (PackageNotFoundError, OSError, ValueError, ElementTree.ParseError) as error:
                 parser.exit(1, f"Could not prepare Innate's navigation tree: {error}\n")
 
-        rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
         try:
-            node = PersonApproach(detector, args.stand_off, trees)
+            stream = MjpegStream(args.stream_port, host=args.stream_host, stereo=True)
+        except OSError as error:
+            parser.exit(1, f"Could not bind stream to {args.stream_host}:{args.stream_port}: {error}\n")
+        with closing(stream):
+            print(f"Approach dashboard listening on {args.stream_host}:{stream.port}", flush=True)
+            rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
             try:
-                mode = "Drive enabled for one approach" if args.drive else "Observation only"
-                node.get_logger().info(f"{mode}. Setting the head to {HEAD_ANGLE_DEG} degrees.")
-                while rclpy.ok() and not stopping and node.exit_code is None:
-                    rclpy.spin_once(node, timeout_sec=0.1)
-            finally:
+                node = PersonApproach(detector, args.stand_off, stream, trees)
                 try:
-                    node.close()
+                    mode = "Search and approach enabled" if args.drive else "Observation only"
+                    node.get_logger().info(f"{mode}. Setting the head to {HEAD_ANGLE_DEG} degrees.")
+                    while rclpy.ok() and not stopping and node.exit_code is None:
+                        rclpy.spin_once(node, timeout_sec=0.1)
                 finally:
-                    node.destroy_node()
-            return node.exit_code if node.exit_code is not None else 1
-        finally:
-            rclpy.try_shutdown()
+                    try:
+                        node.close()
+                    finally:
+                        node.destroy_node()
+                return node.exit_code if node.exit_code is not None else 1
+            finally:
+                rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

@@ -107,14 +107,14 @@ The page lists the depth in meters alongside the video for each numbered lying-p
 From `~/icarus`, in the robot's ROS 2 and Zenoh shell, run the script with the same Python environment used by the stream (`person_detection/.venv-jetson/bin/python` if installed there):
 
 ```bash
-person_detection/.venv/bin/python mvp/approach_person.py
+person_detection/.venv/bin/python mvp/approach_person.py --stream-host 0.0.0.0
 ```
 
-The script tilts the head to −5° before processing camera frames, including in observation mode. It prints the person's torso XYZ in meters in `odom` and publishes it on `/icarus/mvp/person_xyz`. After three consistent detections it plays Innate's steam-train sound once and publishes the proposed stand-off pose on `/icarus/mvp/approach_goal` when the person is in range. Stop the video detector before running the approach script on the Jetson to avoid running both YOLO models at once.
+Open `http://JETSON_LAN_IP:8766/` for live video, numbered boxes, camera depth per box, the active state, and the selected target's horizontal distance and XYZ in `odom`. The script tilts the head to −5° and publishes torso XYZ and stand-off proposals on `/icarus/mvp/person_xyz` and `/icarus/mvp/approach_goal`. Observation mode previews detections and goals without moving the base. Stop any separate video detector first to free port 8766 and run a single YOLO model.
 
-With an operator at the Stop control and Innate in map-free or navigation mode, add `--drive` to send one goal to Innate's Nav2 server. The script uses the current navigation mode and a per-run copy of Innate's behavior tree to keep the head at −5° during the approach. The default target leaves 0.05 m between the front of the base footprint and the detected torso, placing the base origin 0.30 m from the torso. The 0.05 m target is smaller than Nav2's configured position tolerances, so the physical stopping distance can vary. The goal must be within 2 m of the robot.
+With an operator at the Stop control and Innate in map-free or navigation mode, add `--drive`. In **Detection**, the robot scans in 12° Nav2 turns with pauses between turns. When it finds an eligible target, it stops scanning, confirms the target in three consistent observations, and enters **Approach**. The approach keeps the head at −5° and plays the steam-train sound. The default target leaves 0.05 m between the front of the base footprint and the detected torso, placing the base origin 0.30 m from the torso. The 0.05 m target is smaller than Nav2's configured position tolerances, so the physical stopping distance can vary. The goal must be within 2 m of the robot.
 
-Once the goal is sent, the script keeps the original target in `odom` and uses the base pose to check the stand-off. The approach continues if the person leaves the camera frame. In saved-map mode the script waits for localization before sending a goal and cancels if localization is lost. If Nav2 cannot complete the approach, it reports the failure without running its usual recovery spin or backup. A navigation mode change, stale base transform, approach timeout, or Ctrl+C still cancels the goal. After the goal finishes, rerun the script to start a new approach.
+During approach, the script keeps the chosen target in `odom` and updates distance using the base pose. When Nav2 finishes, the script returns to **Detection**. It skips a target near the last approach position while that target remains visible and re-arms that position after three seconds without a matching observation. Saved-map mode requires localization. A navigation mode change, stale base transform, or approach timeout cancels the active motion. Press `Ctrl+C` to stop the loop.
 
 ## Recreate the Windows environment
 
