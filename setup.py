@@ -22,6 +22,9 @@ setup(
         (os.path.join('share', package_name, 'web'), ['web/index.html']),
         (os.path.join('share', package_name, 'web', 'slam'), glob('web/slam/*')),
         (os.path.join('share', package_name, 'web', 'vlm_static'), glob('web/vlm_static/*')),
+        (os.path.join('share', package_name, 'web', 'rl_nav'), glob('web/rl_nav/*')),
+        (os.path.join('share', package_name, 'web', 'vision_rl'), glob('web/vision_rl/*')),
+        (os.path.join('share', package_name, 'vlm_planner'), ['vlm_planner/slam_map.png', 'vlm_planner/people_memory.json']),
         # rl_nav_unsafe_node's legacy export (untracked; nothing is installed when it's absent).
         (os.path.join('share', package_name, 'rl_nav', 'legacy_policy'),
             glob('mjwarp/nav/exported/policy.onnx*') + glob('mjwarp/nav/exported/policy_io.json')),

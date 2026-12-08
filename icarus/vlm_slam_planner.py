@@ -264,10 +264,18 @@ class VlmSlamPlannerEngine:
         self.last_decision: PlannerDecision | None = None
         self.history: list[dict[str, Any]] = []
 
-        default_png = map_png or (REPO_ROOT / "vlm_planner" / "slam_map.png")
+        vlm_data_dir = REPO_ROOT / "vlm_planner"
+        if not (vlm_data_dir / "slam_map.png").exists():
+            try:
+                from ament_index_python.packages import get_package_share_directory
+
+                vlm_data_dir = Path(get_package_share_directory("icarus")) / "vlm_planner"
+            except Exception:
+                pass
+        default_png = map_png or (vlm_data_dir / "slam_map.png")
         if default_png.exists():
             self.load_map_grid(MapGrid.from_png(default_png, resolution=0.05))
-            mem_path = people_memory_path or (REPO_ROOT / "vlm_planner" / "people_memory.json")
+            mem_path = people_memory_path or (vlm_data_dir / "people_memory.json")
             if mem_path.exists():
                 self._load_people_memory(mem_path)
 
