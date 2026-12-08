@@ -420,6 +420,9 @@ class DemoOrchestrator:
         self.mvp_url = (mvp_url or "http://127.0.0.1:8766").rstrip("/")
         self._no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self._procs: dict[str, subprocess.Popen] = {}
+        self._vision_rl_online = False
+        self._mvp_online = False
+        self._last_health_check = 0.0
         self.ros_connected = False
         self._ros_node = None
         self._cam_lock = threading.Lock()
@@ -966,6 +969,11 @@ class DemoOrchestrator:
                     self._ros_node.send_skills_vel(0.0, 0.0)
                     was_driving_cp = False
             self._tick_robot_and_mission(dt)
+            now = time.monotonic()
+            if now - self._last_health_check >= 1.5:
+                self._last_health_check = now
+                self._vision_rl_online = self._service_alive(self.vision_rl_url)
+                self._mvp_online = self._service_alive(self.mvp_url)
             time.sleep(dt)
 
     def _tick_robot_and_mission(self, dt: float) -> None:
@@ -1095,8 +1103,8 @@ class DemoOrchestrator:
                 "distress": {
                     "finder_mode": self.finder_mode,
                     "active": self.finder_active,
-                    "vision_rl_online": self._service_alive(self.vision_rl_url),
-                    "mvp_online": self._service_alive(self.mvp_url),
+                    "vision_rl_online": self._vision_rl_online,
+                    "mvp_online": self._mvp_online,
                     "head_angle_deg": self.head_angle_deg,
                     "prior_bins": self.prior_bins,
                     "detections": self.detections,
@@ -1126,12 +1134,15 @@ def make_handler(orch: DemoOrchestrator):
 
         def _send_json(self, data: dict[str, Any], status: int = HTTPStatus.OK) -> None:
             raw = json.dumps(data).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
 
         def _proxy_http(self, target_url: str, method: str = "GET", extra_headers: dict[str, str] | None = None, stream: bool = False) -> None:
             req = urllib.request.Request(target_url, data=(b"" if method == "POST" else None), headers=extra_headers or {}, method=method)
