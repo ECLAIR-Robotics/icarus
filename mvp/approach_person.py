@@ -49,6 +49,7 @@ BASE_FRAME = "base_footprint"
 OBSERVATION_TIMEOUT_S = 2.0
 TARGET_TOLERANCE_M = 0.35
 CONFIRMATION_FRAMES = 3
+CONFIRMATION_GAP_S = 0.6
 MAX_APPROACH_M = 2.0
 APPROACH_TIMEOUT_S = 25.0
 SEARCH_STEP_RAD = math.radians(12.0)
@@ -117,7 +118,7 @@ def prepare_navigation_trees(source: Path, output_dir: Path) -> dict[str, Path]:
     stock_tree = ElementTree.parse(source)
     spin = stock_tree.find(".//Spin")
     if spin is None:
-        raise ValueError("Innate's navigation tree is missing the Spin behavior")
+        spin = ElementTree.Element("Spin")
     root = ElementTree.Element("root", {**stock_tree.getroot().attrib, "main_tree_to_execute": "PersonSearch"})
     search_tree = ElementTree.SubElement(root, "BehaviorTree", ID="PersonSearch")
     spin.set("spin_dist", str(SEARCH_STEP_RAD))
@@ -190,6 +191,9 @@ class PersonApproach(Node):
         self._last_valid_ns = 0
         self._anchor: Point | None = None
         self._confirmations = 0
+        self._confirmed_target: Point | None = None
+        self._target_detail = "Looking for a lying person"
+        self._last_motion: str | None = None
         self._visible_target: Point | None = None
         self._handled_target: Point | None = None
         self._handled_seen_at = 0.0
@@ -255,7 +259,7 @@ class PersonApproach(Node):
         self._localization = message.data
         if (
             self._nav_mode == "navigation" and self._localization not in LOCALIZED_STATES
-            and self._motion is not None
+            and self._motion is Motion.APPROACH
         ):
             self.request_stop(f"Innate lost map localization ({message.data})")
 
@@ -291,8 +295,8 @@ class PersonApproach(Node):
             self._head_pub.publish(Int32(data=HEAD_ANGLE_DEG))
             self._head_command_at = now
 
-    def _fresh(self, stamp_ns: int) -> bool:
-        return stamp_ns > 0 and 0 <= self.get_clock().now().nanoseconds - stamp_ns <= OBSERVATION_TIMEOUT_S * 1e9
+    def _fresh(self, stamp_ns: int, max_age_s: float = OBSERVATION_TIMEOUT_S) -> bool:
+        return stamp_ns > 0 and 0 <= self.get_clock().now().nanoseconds - stamp_ns <= max_age_s * 1e9
 
     def _on_stereo(self, color: CompressedImage, depth: Image, info: CameraInfo) -> None:
         self._last_sync_at = monotonic()
@@ -357,15 +361,24 @@ class PersonApproach(Node):
 
     def _handle_observation(self, observation: CameraObservation) -> None:
         self._visible_target = None
-        self._hold_search = bool(observation.distances_m)
+        self._confirmed_target = None
+        target_recent = self._fresh(self._last_valid_ns, CONFIRMATION_GAP_S)
+        self._hold_search = bool(observation.distances_m) or target_recent
+        self._target_detail = "Looking for a lying person"
         if not observation.points:
-            self._confirmations = 0
+            if not target_recent:
+                self._confirmations = 0
+            if observation.distances_m:
+                self._target_detail = "Lying person visible; waiting for a valid stereo position"
+            elif target_recent:
+                self._target_detail = "Waiting for the target to reappear"
             return
         stamp = Time.from_msg(observation.points[0].header.stamp)
         try:
             tf = self._tf.lookup_transform(GOAL_FRAME, observation.points[0].header.frame_id, stamp)
         except TransformException as error:
             self._confirmations = 0
+            self._target_detail = "Waiting for the camera-to-odom transform"
             self.get_logger().warn(f"Camera transform unavailable: {error}", throttle_duration_sec=3.0)
             return
         targets = []
@@ -377,6 +390,7 @@ class PersonApproach(Node):
                 targets.append(world)
         if not targets:
             self._confirmations = 0
+            self._target_detail = "The detected target position is invalid"
             return
         base = self._base_position()
         if base is not None:
@@ -384,6 +398,7 @@ class PersonApproach(Node):
         world = targets[0]
         target = world.point
         goal = None
+        self._target_detail = "Waiting for a fresh robot base pose"
         now = monotonic()
         handled = self._handled_target
         if handled is not None and now - self._handled_seen_at >= TARGET_REARM_S:
@@ -392,9 +407,11 @@ class PersonApproach(Node):
             self._handled_seen_at = now
         if base is not None:
             self._hold_search = False
+            self._target_detail = "Lying person visible outside the approach height or distance limits"
             for item in targets:
                 point = item.point
                 if handled is not None and not self._shifted(point, handled):
+                    self._target_detail = "The last target is still visible; scanning for another person"
                     continue
                 if not -0.15 <= point.z - base.z <= 0.65:
                     continue
@@ -421,7 +438,10 @@ class PersonApproach(Node):
         self._last_valid_ns = stamp.nanoseconds
         self._confirmations += 1
         if self._confirmations < CONFIRMATION_FRAMES:
+            self._target_detail = f"Confirming target ({self._confirmations}/{CONFIRMATION_FRAMES})"
             return
+        self._target_detail = "Target confirmed"
+        self._confirmed_target = target
         goal.header.stamp = self.get_clock().now().to_msg()
         self._proposal.publish(goal)
         if self._nav is None:
@@ -431,25 +451,47 @@ class PersonApproach(Node):
                 f"Proposed stand-off goal: x={goal.pose.position.x:.2f}, y={goal.pose.position.y:.2f} m",
                 throttle_duration_sec=1.0,
             )
-        elif self._motion is None and self._ready_to_move() and self._nav_mode is not None:
-            self._start_motion(Motion.APPROACH, goal, self._navigation_trees[self._nav_mode], APPROACH_TIMEOUT_S)
-            self._committed_target = target
-            self._start_detection_sound()
-            self.get_logger().info(
-                f"Sent {self._nav_mode} goal ({goal.pose.position.x:.2f}, {goal.pose.position.y:.2f}) "
-                f"in {GOAL_FRAME} with {self._clearance:.2f} m stand-off"
-            )
 
     @staticmethod
     def _shifted(first: Point, second: Point) -> bool:
         return math.hypot(first.x - second.x, first.y - second.y) > TARGET_TOLERANCE_M
 
-    def _ready_to_move(self) -> bool:
-        return (
-            self._nav_ready_at is not None and monotonic() - self._nav_ready_at >= 1.0
-            and self._nav_idle and self._nav_mode in ("mapfree", "navigation")
-            and (self._nav_mode != "navigation" or self._localization in LOCALIZED_STATES)
-        )
+    def _motion_blocker(self, motion: Motion) -> str | None:
+        if self._nav is None:
+            return "Observation mode. Start with --drive to enable motion."
+        if self._nav_mode not in ("mapfree", "navigation"):
+            return "Waiting for Innate navigation mode" if self._nav_mode is None else (
+                f"Innate is in {self._nav_mode} mode. Select map-free or saved-map navigation."
+            )
+        if self._nav_ready_at is None or monotonic() - self._nav_ready_at < 1.0:
+            return "Waiting for the Nav2 action server"
+        if not self._nav_idle:
+            return "Waiting for the active Nav2 goal to finish"
+        if motion is Motion.APPROACH and self._nav_mode == "navigation" and self._localization not in LOCALIZED_STATES:
+            return f"Waiting for saved-map localization ({self._localization or 'no status yet'})"
+        return None
+
+    def _motion_detail(self) -> str:
+        if self._closing:
+            return "Stopping"
+        if self._cancel_deadline:
+            return "Waiting for Nav2 to stop the current motion"
+        if self._motion is not None:
+            action = "search turn" if self._motion is Motion.SEARCH else "approach"
+            return f"Waiting for Nav2 to accept the {action}" if self._handle is None else (
+                "Scanning in place" if self._motion is Motion.SEARCH else "Approaching the selected target"
+            )
+        motion = Motion.APPROACH if self._confirmed_target is not None else Motion.SEARCH
+        blocker = self._motion_blocker(motion)
+        if blocker is not None:
+            return blocker
+        if not self._head_ready_ns:
+            return "Waiting for the camera head to settle"
+        if not self._fresh(self._observed_ns):
+            return "Waiting for a fresh camera frame"
+        if self._base_position() is None:
+            return "Waiting for a fresh robot base pose"
+        return self._target_detail
 
     def _start_motion(self, motion: Motion, goal: PoseStamped, tree: Path, timeout: float) -> None:
         if self._nav is None or self._motion is not None:
@@ -466,6 +508,8 @@ class PersonApproach(Node):
         base = self._base_position() if target is not None else None
         self._stream.update_approach({
             "state": "Approach" if self._motion is Motion.APPROACH else "Detection",
+            "motion_detail": self._motion_detail(),
+            "last_motion": self._last_motion,
             "target_xyz": None if target is None else (target.x, target.y, target.z),
             "distance_m": None if target is None or base is None else math.hypot(target.x - base.x, target.y - base.y),
         })
@@ -500,6 +544,7 @@ class PersonApproach(Node):
                         self._handle_observation(observation)
             else:
                 self._confirmations = 0
+                self._confirmed_target = None
         if self._cancel_deadline:
             return
         if self._motion is Motion.APPROACH and self._committed_target is not None:
@@ -511,8 +556,13 @@ class PersonApproach(Node):
                 self.request_stop("Camera or base pose became stale during search")
             elif monotonic() >= self._nav_deadline:
                 self.request_stop("Search turn timed out")
+        elif self._confirmed_target is not None:
+            if self._fresh(self._last_valid_ns):
+                self._dispatch_approach(self._confirmed_target)
+            else:
+                self._confirmed_target = None
         elif (
-            not self._hold_search and self._fresh(self._observed_ns) and self._ready_to_move()
+            not self._hold_search and self._fresh(self._observed_ns) and self._motion_blocker(Motion.SEARCH) is None
             and monotonic() >= self._next_search_at
         ):
             base = self._base_position()
@@ -523,6 +573,25 @@ class PersonApproach(Node):
                 goal.pose.position = base
                 goal.pose.orientation.w = 1.0
                 self._start_motion(Motion.SEARCH, goal, self._navigation_trees["search"], SEARCH_TIMEOUT_S + 2.0)
+
+    def _dispatch_approach(self, target: Point) -> None:
+        if self._nav_mode is None or self._motion_blocker(Motion.APPROACH) is not None:
+            return
+        base = self._base_position()
+        if base is None:
+            return
+        goal = stand_off_goal(base, target, self._clearance)
+        if goal is None:
+            return
+        goal.header.stamp = self.get_clock().now().to_msg()
+        self._start_motion(Motion.APPROACH, goal, self._navigation_trees[self._nav_mode], APPROACH_TIMEOUT_S)
+        self._committed_target = target
+        self._confirmed_target = None
+        self._start_detection_sound()
+        self.get_logger().info(
+            f"Sent {self._nav_mode} goal ({goal.pose.position.x:.2f}, {goal.pose.position.y:.2f}) "
+            f"in {GOAL_FRAME} with {self._clearance:.2f} m stand-off"
+        )
 
     def _monitor_approach(self, target: Point) -> None:
         if monotonic() >= self._nav_deadline:
@@ -542,6 +611,8 @@ class PersonApproach(Node):
                 return
             handle = response.result()
             if not handle.accepted:
+                action = "search turn" if self._motion is Motion.SEARCH else "approach"
+                self._last_motion = f"Nav2 rejected the {action}"
                 self.get_logger().warn("Innate Nav2 rejected the goal")
                 self._finish_motion(retry_delay=2.0)
                 return
@@ -558,6 +629,7 @@ class PersonApproach(Node):
                 GoalStatus.STATUS_CANCELED, GoalStatus.STATUS_SUCCEEDED,
             )
             if reached_goal or stopped_at_limit:
+                self._last_motion = None
                 if self._motion is Motion.APPROACH:
                     self.get_logger().info("Robot stopped at the stand-off goal; resuming detection")
             elif result.status == GoalStatus.STATUS_CANCELED:
@@ -565,7 +637,9 @@ class PersonApproach(Node):
                 if not self._cancel_deadline:
                     self._closing = True
             elif result.status == GoalStatus.STATUS_ABORTED:
-                self.get_logger().warn("Nav2 aborted the motion. Check its planner or behavior server logs.")
+                action = "search turn" if self._motion is Motion.SEARCH else "approach"
+                self._last_motion = f"Nav2 aborted the {action}"
+                self.get_logger().warn(f"{self._last_motion}. Check its planner or behavior server logs.")
             else:
                 self.get_logger().warn(f"Nav2 finished with action status {result.status}")
             self._finish_motion(retry_delay=2.0 if result.status == GoalStatus.STATUS_ABORTED else SEARCH_PAUSE_S)
@@ -591,6 +665,7 @@ class PersonApproach(Node):
             self._handled_target = self._committed_target
             self._handled_seen_at = now
             self._visible_target = None
+            self._confirmed_target = None
             self._hold_search = False
             self._observed_ns = 0
             self._confirmations = 0

@@ -9,6 +9,8 @@ from typing import TypedDict
 
 class ApproachStatus(TypedDict):
     state: str
+    motion_detail: str
+    last_motion: str | None
     target_xyz: tuple[float, float, float] | None
     distance_m: float | None
 
@@ -33,6 +35,8 @@ PAGE = b"""<!doctype html>
   <aside aria-labelledby="distance-heading">
     <section id="approach" hidden>
       <p>State <strong id="state"></strong></p>
+      <p id="motion-detail" role="status"></p>
+      <p id="last-motion" hidden></p>
       <p>Target distance <strong id="target-distance"></strong></p>
       <p>Target position in odom <strong id="target-position"></strong></p>
     </section>
@@ -61,6 +65,11 @@ PAGE = b"""<!doctype html>
       if (approach) {
         document.getElementById('approach').hidden = false;
         document.getElementById('state').textContent = approach.state;
+        const detail = document.getElementById('motion-detail');
+        if (detail.textContent !== approach.motion_detail) detail.textContent = approach.motion_detail;
+        const lastMotion = document.getElementById('last-motion');
+        lastMotion.hidden = !approach.last_motion;
+        lastMotion.textContent = approach.last_motion || '';
         document.getElementById('target-distance').textContent = approach.distance_m === null
           ? 'Unavailable' : `${approach.distance_m.toFixed(2)} m`;
         document.getElementById('target-position').textContent = approach.target_xyz === null
