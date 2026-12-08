@@ -721,6 +721,41 @@ class DemoOrchestrator:
                 self.vlm.set_robot_pose(rx, ry, yaw)
         return {"ok": True}
 
+    def handle_slam_reset(self) -> dict[str, Any]:
+        """Reset SLAM Toolbox's live map to start mapping from scratch, and clear VLM room memory."""
+        with self.lock:
+            self.trail_m.clear()
+            self.goal_m = None
+            self.nav_state = "idle"
+            self.vlm.reset_visits()
+            self._log("slam", "Requested SLAM map reset (starting fresh map).")
+
+        if self.ros_connected:
+            def _do_reset() -> None:
+                # Try slam_toolbox's /slam_toolbox/reset service; fall back to cycling mapping mode
+                r = subprocess.run(
+                    ["ros2", "service", "call", "/slam_toolbox/reset", "slam_toolbox/srv/Reset", "{}"],
+                    capture_output=True, text=True, timeout=10, check=False,
+                )
+                if r.returncode == 0:
+                    with self.lock:
+                        self._log("slam", "SLAM Toolbox map reset via /slam_toolbox/reset.")
+                else:
+                    subprocess.run(
+                        ["ros2", "service", "call", "/nav/change_mode", "brain_messages/srv/ChangeNavigationMode", "{mode: 'idle'}"],
+                        capture_output=True, text=True, timeout=10, check=False,
+                    )
+                    time.sleep(1.5)
+                    subprocess.run(
+                        ["ros2", "service", "call", "/nav/change_mode", "brain_messages/srv/ChangeNavigationMode", "{mode: 'mapping'}"],
+                        capture_output=True, text=True, timeout=10, check=False,
+                    )
+                    with self.lock:
+                        self._log("slam", "Cycled Innate nav mode idle -> mapping to start fresh SLAM map.")
+
+            threading.Thread(target=_do_reset, daemon=True).start()
+        return {"ok": True}
+
     def handle_vlm_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
         prompt = payload.get("prompt")
         priority_mode = payload.get("priority_mode")
@@ -1280,6 +1315,8 @@ def make_handler(orch: DemoOrchestrator):
                 self._send_json(orch.handle_slam_goal(payload))
             elif path == "/api/slam/teleop":
                 self._send_json(orch.handle_slam_teleop(payload))
+            elif path == "/api/slam/reset":
+                self._send_json(orch.handle_slam_reset())
             elif path == "/api/distress/command":
                 self._send_json(orch.handle_distress_command(payload))
             elif path == "/api/mission/command":

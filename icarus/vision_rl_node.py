@@ -98,6 +98,27 @@ class Encoder:
         self.pca_basis = torch.from_numpy(pca["basis"]).float().to(self.device)
         self.mean = torch.tensor(CLIP_MEAN, device=self.device).view(1, 3, 1, 1)
         self.std = torch.tensor(CLIP_STD, device=self.device).view(1, 3, 1, 1)
+        res_path = model_dir / "vision_residual.npz"
+        self.residual = dict(np.load(res_path)) if res_path.exists() else None
+
+    @staticmethod
+    def _apply_residual(feats: np.ndarray, ad: dict[str, np.ndarray]) -> np.ndarray:
+        aligned = feats * ad["scale"] + ad["bias"]
+        z = (aligned - ad["sim_mean"]) / (ad["sim_std"] + 1e-2)
+        h = z @ ad["w1"].T + ad["b1"]
+        h = np.where(h > 0, h, np.expm1(np.minimum(h, 0.0)))
+        score = float((h @ ad["w2"].T + ad["b2"]).squeeze())
+        delta = math.tanh(score * 0.5) * float(ad["residual_gain"])
+        out = aligned.copy()
+        out[360] += delta
+        out[361] += delta
+        col_dim = PROMPT_COUNT + PCA_DIMS + 1
+        for c in range(GRID):
+            base = c * col_dim
+            col_w = float(_sigmoid(np.array((out[base + PERSON_PROMPT] - out[360 + PERSON_PROMPT]) * 10.0 + 1.5)))
+            out[base + 0] += delta * col_w
+            out[base + 1] += delta * col_w
+        return out.astype(np.float32)
 
     @torch.inference_mode()
     def __call__(self, gray: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -110,8 +131,10 @@ class Encoder:
         row = L[..., PERSON_PROMPT].argmax(dim=0)
         best = pca[row, torch.arange(GRID, device=self.device)]
         per_col = torch.cat((L.max(dim=0).values / 10.0, best, row[:, None].float() / (GRID - 1)), dim=1)
-        feats = torch.cat((per_col.flatten(), L.flatten(0, 1).max(dim=0).values / 10.0))
-        return feats.cpu().numpy(), torch.sigmoid(L[..., 0]).cpu().numpy()
+        feats = torch.cat((per_col.flatten(), L.flatten(0, 1).max(dim=0).values / 10.0)).cpu().numpy()
+        if self.residual is not None:
+            feats = self._apply_residual(feats, self.residual)
+        return feats, torch.sigmoid(L[..., 0]).cpu().numpy()
 
 
 class _UiHandler(SimpleHTTPRequestHandler):

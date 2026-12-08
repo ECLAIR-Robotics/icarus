@@ -339,6 +339,7 @@
           <h2>
             <span>Live Top-Down SLAM Map (Click to Navigate)</span>
             <span class="row">
+              <button class="btn danger sm" onclick="resetSlamMap()">Reset SLAM Map</button>
               <a class="ext-link" href="/slam/index.html" target="_blank">Open Sri's SLAM UI &nearr;</a>
               <a class="ext-link" href="/vlm_static/index.html" target="_blank">Open Static VLM Viewer &nearr;</a>
             </span>
@@ -653,6 +654,12 @@ async function clickMapToGoal(ev, img) {
 
 async function teleop(linear, angular) {
   await postJSON('/api/slam/teleop', { linear, angular });
+  refreshMaps();
+}
+
+async function resetSlamMap() {
+  if (!confirm('Reset the live SLAM map and start mapping from scratch?')) return;
+  await postJSON('/api/slam/reset', {});
   refreshMaps();
 }
 
