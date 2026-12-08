@@ -48,6 +48,7 @@ services:
       - ~/.gitconfig:/root/.gitconfig:ro
     ports:  
      - "8765:8765"
+     - "8080:8080"
 
 volumes:
   icarus_ws:

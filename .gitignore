@@ -16,3 +16,5 @@ docker/.env
 
 # PPO checkpoints
 mjwarp/checkpoints/
+
+mjwarp/eval_out

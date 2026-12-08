@@ -11,7 +11,7 @@
 # Ctrl+C stops the bridge node and tears down everything else this script started.
 
 MJWARP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEFAULT_CHECKPOINT="$MJWARP_DIR/checkpoints/cartpole_ppo.pt"
+DEFAULT_CHECKPOINT="$MJWARP_DIR/checkpoints/cartpole_tilt30.pt"
 CHECKPOINT="${CHECKPOINT:-$DEFAULT_CHECKPOINT}"
 
 usage() {

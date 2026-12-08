@@ -25,6 +25,19 @@ class PPOConfig:
     entropy_coefficient: float = 0.01
     max_grad_norm: float = 0.5
     seed: int = 0
+    # Random pushes on the pole during training; push_max_n = 0 disables them. The peak force
+    # ramps from push_start_n to push_max_n over the first push_ramp_fraction of the iterations.
+    push_prob: float = 0.02
+    push_start_n: float = 0.1
+    push_max_n: float = 0.6
+    push_ramp_fraction: float = 0.5
+    # Episodes start with the pole up to this far off vertical, ramped from tilt_start_deg over the first
+    # tilt_ramp_fraction of the iterations. A world counts as fallen past fall_tilt_deg, which must exceed
+    # the largest starting tilt or those episodes would end the moment they begin.
+    tilt_start_deg: float = 3.0
+    tilt_max_deg: float = 30.0
+    tilt_ramp_fraction: float = 0.6
+    fall_tilt_deg: float = 45.0
 
 
 @dataclass
@@ -143,21 +156,30 @@ def update_policy(
     return float(np.mean(policy_losses)), float(np.mean(value_losses))
 
 
-def train(config: PPOConfig, checkpoint: Path) -> None:
+def train(config: PPOConfig, checkpoint: Path, init_from: Path | None = None) -> None:
     torch.manual_seed(config.seed)
     np.random.seed(config.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     env = MarsWarpEnv(nworld=config.nworld, pole=True, seed=config.seed)
     policy = CartPoleActorCritic().to(device)
+    if init_from is not None:
+        policy.load_state_dict(torch.load(init_from, map_location=device, weights_only=False)["policy"])
     optimizer = torch.optim.Adam(policy.parameters(), lr=config.learning_rate)
     observation = torch.as_tensor(env.pole_observation(), dtype=torch.float32, device=device)
+    env.disturbance_prob = config.push_prob
+    env.fall_tilt = np.radians(max(config.fall_tilt_deg, config.tilt_max_deg + 10.0))
 
     for iteration in range(1, config.iterations + 1):
+        ramp = min(1.0, iteration / max(1.0, config.push_ramp_fraction * config.iterations))
+        tilt_ramp = min(1.0, iteration / max(1.0, config.tilt_ramp_fraction * config.iterations))
+        env.reset_tilt = np.radians(config.tilt_start_deg + (config.tilt_max_deg - config.tilt_start_deg) * tilt_ramp)
+        env.disturbance_max_n = config.push_start_n + (config.push_max_n - config.push_start_n) * ramp
         rollout, observation = collect_rollout(env, policy, observation, config)
         policy_loss, value_loss = update_policy(policy, optimizer, rollout, config)
         print(
             f"{iteration:04d} reward={rollout.mean_reward:.3f} "
-            f"falls={rollout.done_rate:.4f} "
+            f"falls={rollout.done_rate:.4f} push_max={env.disturbance_max_n:.2f} "
+            f"tilt_max={np.degrees(env.reset_tilt):.1f} "
             f"policy_loss={policy_loss:.4f} value_loss={value_loss:.4f}"
         )
         if iteration % 25 == 0:
@@ -192,6 +214,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--iterations", type=int, default=500)
     parser.add_argument("--nworld", type=int, default=512)
     parser.add_argument(
+        "--push-max-n",
+        type=float,
+        default=PPOConfig.push_max_n,
+        help="peak random push force (N) on the pole during training; 0 disables pushes",
+    )
+    parser.add_argument(
+        "--tilt-max-deg",
+        type=float,
+        default=PPOConfig.tilt_max_deg,
+        help="largest starting tilt (degrees) of the pole, ramped up over training",
+    )
+    parser.add_argument(
+        "--init-from", type=Path, default=None, help="start from this checkpoint's policy weights (fine-tune)"
+    )
+    parser.add_argument(
         "--checkpoint", type=Path, default=Path("checkpoints/cartpole_ppo.pt")
     )
     return parser.parse_args()
@@ -200,6 +237,14 @@ def parse_args() -> argparse.Namespace:
 if __name__ == "__main__":
     args = parse_args()
     train(
-        PPOConfig(iterations=args.iterations, nworld=args.nworld),
+        PPOConfig(
+            iterations=args.iterations,
+            nworld=args.nworld,
+            push_max_n=args.push_max_n,
+            push_start_n=min(PPOConfig.push_start_n, args.push_max_n),
+            tilt_max_deg=args.tilt_max_deg,
+            tilt_start_deg=min(PPOConfig.tilt_start_deg, args.tilt_max_deg),
+        ),
         checkpoint=args.checkpoint,
+        init_from=args.init_from,
     )

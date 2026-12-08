@@ -7,6 +7,7 @@ import mujoco
 import numpy as np
 
 POLE_BODY = "pole"
+ROBOT_POLE_BODY = f"robot_{POLE_BODY}"  # the name once attached to the robot (prefix="robot_")
 # Above the head (head origin is z=0.26). The capsule runs POLE_LENGTH up from the pivot.
 POLE_PIVOT_Z = 0.32
 POLE_LENGTH = 0.7
@@ -28,7 +29,8 @@ _ACTION_CHANGE_PENALTY = 0.05
 BASE_YAW_SCALE = 6.0
 BASE_SPEED_SCALE = 2.0
 
-# obs: pole axis x, y in the base frame (0 when upright), then its angular velocity x, y, z
+# obs: pole axis x, y in the base frame (0 when upright), then its angular velocity x, y, z. The z (spin)
+# can't change the lean, but removing it made trained policies spin the base: it is not redundant.
 OBS_DIM = 7
 # The policy sees the last HISTORY observations (oldest first, flattened). Differences between
 # frames give the pole's angular acceleration and show how the base's recent commands have
@@ -67,10 +69,12 @@ def joint_addrs(model: mujoco.MjModel, name: str) -> tuple[int, int]:
     return int(joint.qposadr[0]), int(joint.dofadr[0])
 
 
-def tilt_pole(qpos: np.ndarray, qadr: int, rng: np.random.Generator, mask: np.ndarray) -> None:
-    """Start the masked worlds' poles a random few degrees off vertical, in place."""
+def tilt_pole(
+    qpos: np.ndarray, qadr: int, rng: np.random.Generator, mask: np.ndarray, max_tilt: float = _RESET_TILT
+) -> None:
+    """Start the masked worlds' poles a random angle (up to `max_tilt` rad) off vertical, in place."""
     idx = np.flatnonzero(mask)
-    tilt = rng.uniform(0.0, _RESET_TILT, size=idx.size)
+    tilt = rng.uniform(0.0, max_tilt, size=idx.size)
     phi = rng.uniform(0.0, 2.0 * np.pi, size=idx.size)
     half = 0.5 * tilt
     qpos[idx, qadr] = np.cos(half)
@@ -129,10 +133,12 @@ def tilt_radians(obs: np.ndarray) -> np.ndarray:
     return np.arcsin(np.clip(np.hypot(obs[:, 0], obs[:, 1]), 0.0, 1.0))
 
 
-def score(obs: np.ndarray, action: np.ndarray, action_change) -> tuple[np.ndarray, np.ndarray]:
+def score(
+    obs: np.ndarray, action: np.ndarray, action_change, fall_tilt: float = _POLE_DONE
+) -> tuple[np.ndarray, np.ndarray]:
     """(reward, done): 1 per step while the pole is up, 0 once it has fallen."""
     tilt = tilt_radians(obs)
-    done = tilt > _POLE_DONE
+    done = tilt > fall_tilt
     reward = (
         1.0
         - _LEAN_PENALTY * (1.0 - np.exp(-tilt / _LEAN_SCALE))

@@ -20,6 +20,8 @@ DEPTH_SCALE_M = 10.0
 
 
 NJMAX = 256
+# A random training disturbance lasts this many control steps (10 ms each), inclusive.
+DISTURBANCE_STEPS = (5, 15)
 
 
 class MarsWarpEnv:
@@ -63,6 +65,19 @@ class MarsWarpEnv:
             self._pole_qpos, self._pole_dof = pole_lib.joint_addrs(
                 self.mj_model, "robot_pole")
             self._pole_graphs: dict[bool, wp.Graph] = {}
+            self._pole_body = self.mj_model.body(pole_lib.ROBOT_POLE_BODY).id
+            # Horizontal force (N, base frame) on the pole's centre, for a human to disturb it with.
+            self._push = np.zeros((nworld, 2), dtype=np.float32)
+            self._push_applied = False
+            # Random pushes for training robustness, on top of the human's. Off unless
+            # `disturbance_max_n` > 0: each step a world starts one with chance `disturbance_prob`,
+            # a random direction, a force up to `disturbance_max_n`, and a random duration.
+            self.fall_tilt = pole_lib._POLE_DONE  # rad from vertical past which a world counts as fallen
+            self.reset_tilt = pole_lib._RESET_TILT  # rad: the largest random tilt a pole starts an episode at
+            self.disturbance_max_n = 0.0
+            self.disturbance_prob = 0.0
+            self._disturbance = np.zeros((nworld, 2), dtype=np.float32)
+            self._disturbance_steps = np.zeros(nworld, dtype=np.int32)
             self._history = np.zeros(
                 (nworld, history, pole_lib.OBS_DIM), dtype=np.float32)
             self._prev_action = np.zeros(
@@ -95,12 +110,14 @@ class MarsWarpEnv:
         if self.pole:
             qpos = self.data.qpos.numpy()
             pole_lib.tilt_pole(qpos, self._pole_qpos, self._rng,
-                               np.ones(self.nworld, dtype=bool))
+                               np.ones(self.nworld, dtype=bool), self.reset_tilt)
             self.data.qpos.assign(qpos)
         mjw.forward(self.model, self.data)
         if self.pole:
             self._history[:] = self._observe()[:, None]
             self._prev_action[:] = 0.0
+            self._disturbance[:] = 0.0
+            self._disturbance_steps[:] = 0
 
     def _observe(self) -> np.ndarray:
         return pole_lib.observe(self.data.qpos.numpy(), self.data.qvel.numpy(), self._pole_qpos, self._pole_dof)
@@ -128,6 +145,8 @@ class MarsWarpEnv:
         self.drive(action[:, 0] * world.MAX_BASE_LINEAR_SPEED,
                    action[:, 1] * world.MAX_BASE_ANGULAR_SPEED)
         self.data.ctrl.assign(self.ctrl)
+        self._update_disturbances()
+        self._apply_push()
         if sensors not in self._pole_graphs:
             self._pole_graphs[sensors] = self._capture_pole_step(sensors)
         wp.capture_launch(self._pole_graphs[sensors])
@@ -137,12 +156,12 @@ class MarsWarpEnv:
         # reward, done = pole_lib.score(obs, action)
         action_change = action - self._prev_action
         self._prev_action = action
-        reward, done = pole_lib.score(obs, action, action_change)
+        reward, done = pole_lib.score(obs, action, action_change, self.fall_tilt)
         self._history[:, :-1] = self._history[:, 1:]
         self._history[:, -1] = obs
         if np.any(done):
             qpos[done] = self.mj_model.key("home").qpos
-            pole_lib.tilt_pole(qpos, self._pole_qpos, self._rng, done)
+            pole_lib.tilt_pole(qpos, self._pole_qpos, self._rng, done, self.reset_tilt)
             qvel[done] = 0.0
             self.data.qpos.assign(qpos)
             self.data.qvel.assign(qvel)
@@ -150,7 +169,64 @@ class MarsWarpEnv:
             self._history[done] = pole_lib.observe(
                 qpos, qvel, self._pole_qpos, self._pole_dof)[done][:, None]
             self._prev_action[done] = 0.0
+            self._disturbance[done] = 0.0
+            self._disturbance_steps[done] = 0
         return self.pole_observation(), reward, done
+
+    def push(self, forward: float | np.ndarray, left: float | np.ndarray) -> None:
+        """Hold a horizontal force (N) on the pole, in the base's frame, until the next call;
+        (0, 0) releases it. The policy isn't told: it only sees the pole move."""
+        self._require_pole()
+        self._push[:, 0] = forward
+        self._push[:, 1] = left
+
+    def kick_pole(self, tilt: float, forward: float, left: float) -> None:
+        """Swing every world's pole to `tilt` rad from vertical, toward (forward, left) in the
+        base's frame, and stop its rotation. The policy isn't told: it only sees the pole move."""
+        self._require_pole()
+        # the ball joint's quaternion is relative to the base, so this is in the base's frame
+        phi = np.arctan2(forward, -left)
+        half = 0.5 * tilt
+        qpos, qvel = self.data.qpos.numpy(), self.data.qvel.numpy()
+        qpos[:, self._pole_qpos: self._pole_qpos + 4] = (
+            np.cos(half), np.sin(half) * np.cos(phi), np.sin(half) * np.sin(phi), 0.0)
+        qvel[:, self._pole_dof: self._pole_dof + 3] = 0.0
+        self.data.qpos.assign(qpos)
+        self.data.qvel.assign(qvel)
+
+    def _update_disturbances(self) -> None:
+        if self.disturbance_max_n <= 0.0 and not self._disturbance_steps.any():
+            return
+        self._disturbance_steps = np.maximum(self._disturbance_steps - 1, 0)
+        self._disturbance[self._disturbance_steps == 0] = 0.0
+        if self.disturbance_max_n <= 0.0:
+            return
+        start = (self._disturbance_steps == 0) & (self._rng.random(self.nworld) < self.disturbance_prob)
+        count = int(start.sum())
+        if count == 0:
+            return
+        angle = self._rng.uniform(0.0, 2.0 * np.pi, size=count)
+        force = self._rng.uniform(0.0, self.disturbance_max_n, size=count)
+        self._disturbance[start] = np.stack((force * np.cos(angle), force * np.sin(angle)), axis=1)
+        self._disturbance_steps[start] = self._rng.integers(DISTURBANCE_STEPS[0], DISTURBANCE_STEPS[1] + 1, size=count)
+
+    def _apply_push(self) -> None:
+        push = self._push + self._disturbance
+        pushing = bool(np.any(push))
+        if not pushing and not self._push_applied:
+            return  # the common (training) case costs nothing
+        yaw = self.data.qpos.numpy()[:, 2]
+        cos, sin = np.cos(yaw), np.sin(yaw)
+        xfrc = np.zeros((self.nworld, self.mj_model.nbody, 6), dtype=np.float32)
+        xfrc[:, self._pole_body, 0] = cos * push[:, 0] - sin * push[:, 1]
+        xfrc[:, self._pole_body, 1] = sin * push[:, 0] + cos * push[:, 1]
+        # xfrc_applied acts at the pole's centre, where a horizontal force barely tilts it (the
+        # pivot absorbs it and the base is dragged along). Moving the force to the tip adds the
+        # torque (tip offset x force) about the centre, so the push visibly swings the top.
+        axis = self.data.xmat.numpy()[:, self._pole_body, :, 2]
+        xfrc[:, self._pole_body, 3:] = np.cross(0.5 * pole_lib.POLE_LENGTH * axis, xfrc[:, self._pole_body, :3])
+        self.data.xfrc_applied.assign(xfrc)
+        self._push_applied = pushing
 
     def _capture_pole_step(self, sensors: bool) -> wp.Graph:
         """One 10 ms command as a CUDA graph; launching kernels one by one from Python costs
