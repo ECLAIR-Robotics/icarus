@@ -3,13 +3,13 @@
 import argparse
 import json
 import math
-import os
 import signal
 import subprocess
 import sys
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from time import monotonic
 from xml.etree import ElementTree
 
@@ -51,7 +51,6 @@ DEFAULT_CLEARANCE_M = 0.05
 MIN_CLEARANCE_M = 0.05
 HEAD_ANGLE_DEG = -5
 HEAD_SETTLE_TIMEOUT_S = 6.0
-ARRIVAL_SOUND = Path("config/sounds/motor_voices/whale.wav")
 # Innate's costmap footprint extends 0.25 m forward of the base origin.
 FRONT_OVERHANG_M = 0.25
 ACTIVE_GOAL_STATES = (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING, GoalStatus.STATUS_CANCELING)
@@ -153,6 +152,7 @@ class PersonApproach(Node):
         self._last_valid_ns = 0
         self._anchor: Point | None = None
         self._confirmations = 0
+        self._detection_sound: Thread | None = None
         self._closing = False
         self.exit_code: int | None = None
 
@@ -325,6 +325,9 @@ class PersonApproach(Node):
         self._confirmations += 1
         if self._confirmations < CONFIRMATION_FRAMES:
             return
+        if self._detection_sound is None:
+            self._detection_sound = Thread(target=self._play_detection_sound, name="steam-train-alert")
+            self._detection_sound.start()
         goal = stand_off_goal(base, target, self._clearance)
         if goal is None:
             return
@@ -413,7 +416,6 @@ class PersonApproach(Node):
             )
             if reached_goal or stopped_at_limit:
                 self.get_logger().info("Robot stopped at the stand-off goal")
-                self._play_arrival_sound()
                 self.exit_code = 0
             elif result.status == GoalStatus.STATUS_CANCELED:
                 self.get_logger().info("Nav2 confirmed the approach was canceled")
@@ -440,12 +442,26 @@ class PersonApproach(Node):
             self._cancel_response = self._handle.cancel_goal_async()
             self._last_cancel = now
 
-    def _play_arrival_sound(self) -> None:
-        innate_root = Path(os.environ.get("INNATE_OS_ROOT") or Path.home() / "innate-os")
+    def _play_detection_sound(self) -> None:
         try:
-            subprocess.run(["aplay", "-q", str(innate_root / ARRIVAL_SOUND)], check=True, timeout=5)
-        except (OSError, subprocess.SubprocessError) as error:
-            self.get_logger().warn(f"Could not play the arrival sound: {error}")
+            from mars_control.accel_voices import build_voice
+
+            sample_rate = 48000
+            voice = build_voice("steam_train", sample_rate)
+            voice.trigger_startup()
+            voice.set_drive(speed=0.8, throttle=0.8)
+            block_size = 512
+            blocks = math.ceil(1.5 * sample_rate / block_size)
+            samples = np.concatenate([voice.render(block_size) for _ in range(blocks)])
+            fade_frames = sample_rate // 10
+            samples[-fade_frames:] *= np.linspace(1.0, 0.0, fade_frames)
+            pcm = (samples * 32767).astype("<i2").tobytes()
+            subprocess.run(
+                ["aplay", "-q", "-t", "raw", "-f", "S16_LE", "-r", str(sample_rate), "-c", "1"],
+                input=pcm, check=True, timeout=5,
+            )
+        except (ImportError, OSError, subprocess.SubprocessError) as error:
+            self.get_logger().warn(f"Could not play the steam-train alert: {error}")
 
     def request_stop(self, reason: str, *, at_stand_off: bool = False) -> None:
         if self.exit_code is not None or self._cancel_deadline:
@@ -463,6 +479,8 @@ class PersonApproach(Node):
         while self.exit_code is None and rclpy.ok():
             rclpy.spin_once(self, timeout_sec=0.1)
         self._worker.shutdown(wait=False, cancel_futures=True)
+        if self._detection_sound is not None:
+            self._detection_sound.join()
 
 
 def main() -> int:
