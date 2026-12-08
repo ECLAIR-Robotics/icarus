@@ -1575,9 +1575,12 @@
 
   /* --------------------------------------------------------------------- init */
   const params = new URLSearchParams(location.hash.slice(1) || location.search.slice(1));
-  const defaultUrl = location.protocol.startsWith("http") && location.hostname ? "ws://" + location.hostname + ":9090" : "ws://localhost:9090";
+  const defaultUrl = location.protocol === "https:" && location.hostname
+    ? (location.hostname.startsWith("demo-") ? "wss://" + location.hostname.replace(/^demo-/, "rosbridge-") : "wss://" + location.hostname + ":9090")
+    : (location.protocol.startsWith("http") && location.hostname ? "ws://" + location.hostname + ":9090" : "ws://localhost:9090");
   let saved = null;
   try { saved = localStorage.getItem("icarus.ws"); } catch (err) { /* storage can be blocked */ }
+  if (location.protocol === "https:" && saved && /^ws:\/\//i.test(saved)) saved = null;
   $("url").value = params.get("ws") || saved || defaultUrl;
 
   new ResizeObserver(resizeCanvas).observe($("wrap"));
