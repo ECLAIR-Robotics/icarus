@@ -1,8 +1,9 @@
-"""Display or stream lying-person detections from a webcam or video file."""
+"""Display or stream lying-person detections from a webcam, video file, or ROS camera."""
 
 import argparse
 import math
 import os
+from contextlib import ExitStack
 from pathlib import Path
 from time import perf_counter
 
@@ -20,6 +21,7 @@ def main() -> None:
     source_options = parser.add_mutually_exclusive_group()
     source_options.add_argument("--camera", type=int, default=0, help="Webcam index (default: 0)")
     source_options.add_argument("--video", type=Path, help="Read a video file instead of the webcam")
+    source_options.add_argument("--ros-topic", help="Subscribe to a ROS 2 CompressedImage topic")
     parser.add_argument("--imgsz", type=int, default=640, help="Inference size (default: 640)")
     parser.add_argument("--weights", type=Path, default=WEIGHTS, help="YOLO Pose weights or TensorRT engine")
     parser.add_argument("--require-cuda", action="store_true", help="Exit if CUDA is unavailable")
@@ -59,18 +61,28 @@ def main() -> None:
     else:
         precision = {"half": cuda}
 
+    source_stack = ExitStack()
     video_source = str(args.video) if args.video is not None else args.camera
-    capture = cv2.VideoCapture(video_source)
     writer = None
     stream = None
     window_open = False
     frame_count = 0
     started_at = 0.0
     try:
-        if not capture.isOpened():
-            if args.video is not None:
-                parser.exit(1, f"Could not open video: {args.video}\n")
-            parser.exit(1, f"Could not open webcam {args.camera}. Check camera access.\n")
+        if args.ros_topic is not None:
+            try:
+                from ros_camera import open_ros_camera
+            except ImportError as error:
+                parser.exit(1, f"Load the robot's ROS 2 environment before using --ros-topic: {error}\n")
+            capture = source_stack.enter_context(open_ros_camera(args.ros_topic))
+            print(f"Waiting for images on {args.ros_topic}", flush=True)
+        else:
+            capture = cv2.VideoCapture(video_source)
+            source_stack.callback(capture.release)
+            if not capture.isOpened():
+                if args.video is not None:
+                    parser.exit(1, f"Could not open video: {args.video}\n")
+                parser.exit(1, f"Could not open webcam {args.camera}. Check camera access.\n")
 
         if args.stream_port is not None:
             host = args.stream_host or "127.0.0.1"
@@ -86,6 +98,8 @@ def main() -> None:
         while True:
             success, frame = capture.read()
             if not success or frame is None:
+                if args.ros_topic is not None:
+                    parser.exit(1, f"No decodable images received on {args.ros_topic} within 10 seconds.\n")
                 if args.video is None or frame_count == 0:
                     parser.exit(1, f"Could not read a frame from {video_source}.\n")
                 break
@@ -131,7 +145,7 @@ def main() -> None:
                     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
                     window_open = True
                 else:
-                    fps = capture.get(cv2.CAP_PROP_FPS)
+                    fps = 0.0 if args.ros_topic is not None else capture.get(cv2.CAP_PROP_FPS)
                     height, width = frame.shape[:2]
                     writer = cv2.VideoWriter(
                         str(args.output), cv2.VideoWriter_fourcc(*"mp4v"),
@@ -151,7 +165,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        capture.release()
+        source_stack.close()
         if stream is not None:
             stream.close()
         if writer is not None:

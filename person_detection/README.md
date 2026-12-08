@@ -46,6 +46,13 @@ python -c 'import torch; print(torch.ones(1, device="cuda")); print(torch.cuda.g
 python detect_lying_video.py --camera 0 --require-cuda
 ```
 
+If the JetPack PyTorch wheel reports that it was compiled with NumPy 1.x, install a compatible NumPy and OpenCV pair in the same virtual environment:
+
+```bash
+python -m pip install 'numpy==1.26.4' 'opencv-python==4.11.0.86'
+python -c 'import cv2, torch, torchvision; print(torch.ones(1, device="cuda").cpu().numpy())'
+```
+
 Use the camera index corresponding to the robot's V4L2 device, such as `--camera 0` for `/dev/video0`. With an attached desktop the script shows a live window. Over SSH, save an annotated MP4 and stop webcam recording with `Ctrl+C`.
 
 ```bash
@@ -80,6 +87,17 @@ bash stream_jetson.sh --camera 0 --stream-host 0.0.0.0
 ```
 
 Open `http://JETSON_LAN_IP:8766/` on your laptop. Use the Jetson's Wi-Fi or Ethernet IP from `hostname -I`. The feed accepts connections from any device that can reach that address and port.
+
+### Use the built-in MARS camera
+
+In the Jetson shell where `ros2 topic list` sees the robot's topics, activate your detector environment and use the existing left-camera compressed image topic:
+
+```bash
+python detect_lying_video.py --ros-topic /mars/main_camera/left/image_rect_color/compressed \
+    --require-cuda --stream-host 0.0.0.0 --stream-port 8766
+```
+
+Open `http://JETSON_LAN_IP:8766/` from the laptop. `--ros-topic` accepts a `sensor_msgs/msg/CompressedImage` topic.
 
 ## Recreate the Windows environment
 
