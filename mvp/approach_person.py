@@ -22,6 +22,7 @@ import numpy as np
 import rclpy
 from action_msgs.msg import GoalStatus, GoalStatusArray
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
+from brain_messages.srv import ChangeNavigationMode
 from geometry_msgs.msg import Point, PointStamped, PoseStamped
 from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
@@ -44,6 +45,7 @@ from ros_camera import MARS_COLOR_TOPIC, MARS_DEPTH_TOPIC, decode_depth
 
 CAMERA_INFO_TOPIC = "/mars/main_camera/left/camera_info"
 NAV_ACTION = "/internal_navigate_to_pose"
+CHANGE_MODE_SERVICE = "/nav/change_mode"
 GOAL_FRAME = "odom"
 BASE_FRAME = "base_footprint"
 OBSERVATION_TIMEOUT_S = 2.0
@@ -52,6 +54,7 @@ CONFIRMATION_FRAMES = 3
 CONFIRMATION_GAP_S = 0.6
 MAX_APPROACH_M = 2.0
 APPROACH_TIMEOUT_S = 25.0
+MAPFREE_SWITCH_TIMEOUT_S = 45.0
 SEARCH_STEP_RAD = math.radians(12.0)
 SEARCH_TIMEOUT_S = 4.0
 SEARCH_PAUSE_S = 0.75
@@ -205,6 +208,11 @@ class PersonApproach(Node):
         self.exit_code: int | None = None
 
         self._nav = ActionClient(self, NavigateToPose, NAV_ACTION) if navigation_trees else None
+        self._mode_client = self.create_client(ChangeNavigationMode, CHANGE_MODE_SERVICE) if navigation_trees else None
+        self._mapfree_future: RosFuture | None = None
+        self._mapfree_deadline = 0.0
+        self._mapfree_attempted = False
+        self._mapfree_error: str | None = None
         self._nav_idle = True
         self._nav_ready_at: float | None = None
         self._motion: Motion | None = None
@@ -257,6 +265,9 @@ class PersonApproach(Node):
 
     def _on_localization(self, message: String) -> None:
         self._localization = message.data
+        if self._nav_mode == "navigation" and self._localization in LOCALIZED_STATES and not self._mapfree_deadline:
+            self._mapfree_attempted = False
+            self._mapfree_error = None
         if (
             self._nav_mode == "navigation" and self._localization not in LOCALIZED_STATES
             and self._motion is Motion.APPROACH
@@ -459,6 +470,8 @@ class PersonApproach(Node):
     def _motion_blocker(self, motion: Motion) -> str | None:
         if self._nav is None:
             return "Observation mode. Start with --drive to enable motion."
+        if self._mapfree_deadline:
+            return "Switching Innate to Map-Free mode"
         if self._nav_mode not in ("mapfree", "navigation"):
             return "Waiting for Innate navigation mode" if self._nav_mode is None else (
                 f"Innate is in {self._nav_mode} mode. Select map-free or saved-map navigation."
@@ -468,8 +481,55 @@ class PersonApproach(Node):
         if not self._nav_idle:
             return "Waiting for the active Nav2 goal to finish"
         if motion is Motion.APPROACH and self._nav_mode == "navigation" and self._localization not in LOCALIZED_STATES:
+            if self._localization == "lost":
+                if self._mapfree_error is not None:
+                    return self._mapfree_error
+                if not self._mapfree_attempted:
+                    if self._mode_client is None or not self._mode_client.service_is_ready():
+                        return "Waiting for Innate's navigation mode service"
+                    return "Saved-map localization lost; ready to request Map-Free mode"
             return f"Waiting for saved-map localization ({self._localization or 'no status yet'})"
         return None
+
+    def _request_mapfree(self) -> None:
+        client = self._mode_client
+        if self._mapfree_attempted or client is None or not client.service_is_ready():
+            return
+        self._mapfree_attempted = True
+        self._mapfree_deadline = monotonic() + MAPFREE_SWITCH_TIMEOUT_S
+        self._mapfree_future = client.call_async(ChangeNavigationMode.Request(mode="mapfree"))
+        self.get_logger().info("Saved-map localization lost. Requesting Innate Map-Free mode.")
+
+    def _poll_mapfree(self) -> None:
+        if not self._mapfree_deadline:
+            return
+        future = self._mapfree_future
+        if future is not None and future.done():
+            self._mapfree_future = None
+            if future.cancelled() or future.exception() is not None:
+                self._mapfree_error = "Could not confirm the Map-Free mode request"
+            else:
+                response = future.result()
+                if not response.success:
+                    self._mapfree_error = f"Innate rejected Map-Free mode: {response.message}"
+        if self._mapfree_error is None and self._mapfree_future is None and self._nav_mode == "mapfree":
+            self._mapfree_deadline = 0.0
+            self._nav_ready_at = None
+            self._confirmed_target = None
+            self._observed_ns = 0
+            self._last_valid_ns = 0
+            self._confirmations = 0
+            self._anchor = None
+            self.get_logger().info("Innate is in Map-Free mode. Reconfirming the target before approach.")
+            return
+        if self._mapfree_error is None and monotonic() >= self._mapfree_deadline:
+            self._mapfree_error = "Timed out waiting for Innate to confirm Map-Free mode"
+        if self._mapfree_error is not None:
+            self._mapfree_deadline = 0.0
+            if self._mapfree_future is not None:
+                self._mapfree_future.cancel()
+                self._mapfree_future = None
+            self.get_logger().warn(self._mapfree_error)
 
     def _motion_detail(self) -> str:
         if self._closing:
@@ -520,6 +580,7 @@ class PersonApproach(Node):
         self._poll_nav()
         if self.exit_code is not None or self._closing:
             return
+        self._poll_mapfree()
         if self._nav is not None and self._nav.server_is_ready():
             if self._nav_ready_at is None:
                 self._nav_ready_at = monotonic()
@@ -575,13 +636,20 @@ class PersonApproach(Node):
                 self._start_motion(Motion.SEARCH, goal, self._navigation_trees["search"], SEARCH_TIMEOUT_S + 2.0)
 
     def _dispatch_approach(self, target: Point) -> None:
-        if self._nav_mode is None or self._motion_blocker(Motion.APPROACH) is not None:
+        if self._nav_mode is None:
             return
         base = self._base_position()
         if base is None:
             return
         goal = stand_off_goal(base, target, self._clearance)
         if goal is None:
+            return
+        if self._motion_blocker(Motion.APPROACH) is not None:
+            if (
+                self._nav_mode == "navigation" and self._localization == "lost"
+                and self._motion_blocker(Motion.SEARCH) is None
+            ):
+                self._request_mapfree()
             return
         goal.header.stamp = self.get_clock().now().to_msg()
         self._start_motion(Motion.APPROACH, goal, self._navigation_trees[self._nav_mode], APPROACH_TIMEOUT_S)
