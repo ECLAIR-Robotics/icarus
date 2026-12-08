@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'icarus_node = icarus.icarus_node:main',
+            'slam_navigation = icarus.slam_navigation:main',
         ],
     },
 )

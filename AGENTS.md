@@ -11,6 +11,10 @@ The project is at an early stage: the only code so far is a skeleton ROS 2 node.
 ```
 icarus/                  Python package: ROS 2 nodes (currently icarus_node.py, a stub)
 launch/icarus.launch.py  Launches icarus_node
+icarus/slam_navigation.py  Supervisor that runs SLAM Toolbox mapping and Nav2 together on
+launch/slam_navigation.launch.py  the robot, on top of Innate's stack (see docs below)
+docs/robot-slam-navigation.md  How to run, verify and roll that back on MARS
+scripts/slam-nav-check.sh  Read-only pass/fail snapshot of that stack on the robot
 resource/icarus          ament index marker (required by setup.py; keep it)
 package.xml, setup.py,   The repo root IS the `icarus` ament_python ROS 2 package
 setup.cfg
