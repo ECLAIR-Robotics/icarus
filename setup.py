@@ -27,6 +27,7 @@ setup(
             'icarus_node = icarus.icarus_node:main',
             'slam_navigation = icarus.slam_navigation:main',
             'slam_demo = icarus.slam_demo:main',
+            'slam_contrast = icarus.slam_contrast:main',
         ],
     },
 )
