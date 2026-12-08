@@ -799,19 +799,14 @@ class DemoOrchestrator:
             return {"ok": False, "error": f"unknown service {service!r}"}
 
         if action == "stop":
-            proc = self._procs.pop(service, None)
-            if proc is not None and proc.poll() is None:
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGINT)
-                    proc.wait(timeout=4)
-                except Exception:
-                    proc.kill()
-            if service == "vision_rl":
-                self._proxy_vision_rl("stop")
-            self._log("system", f"Stopped {service} node.")
+            self._stop_service(service)
             return {"ok": True}
 
         if action == "launch":
+            # Keep vision_rl (+15 deg) and mvp (-5 deg) mutually exclusive so they don't fight over the head servo or GPU RAM.
+            other = "mvp" if service == "vision_rl" else "vision_rl"
+            if self._service_alive(self.mvp_url if other == "mvp" else self.vision_rl_url):
+                self._stop_service(other)
             existing = self._procs.get(service)
             if existing is not None and existing.poll() is None:
                 return {"ok": True, "already_running": True, "pid": existing.pid}
@@ -839,6 +834,26 @@ class DemoOrchestrator:
                 return {"ok": False, "error": str(exc)}
 
         return {"ok": False, "error": f"unknown action {action!r}"}
+
+    def _stop_service(self, service: str) -> None:
+        proc = self._procs.pop(service, None)
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGINT)
+                proc.wait(timeout=4)
+            except Exception:
+                proc.kill()
+        if service == "vision_rl":
+            self._proxy_vision_rl("stop")
+            subprocess.run(["pkill", "-SIGINT", "-f", "vision_rl_node"], check=False)
+        elif service == "mvp":
+            subprocess.run(["pkill", "-SIGINT", "-f", "approach_person.py"], check=False)
+        self._log("system", f"Stopped {service} node.")
+
+    def shutdown(self) -> None:
+        self._stop.set()
+        for svc in list(self._procs):
+            self._stop_service(svc)
 
     def handle_distress_command(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = payload.get("action", "")
@@ -1305,6 +1320,7 @@ def main(argv: list[str] | None = None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        orch.shutdown()
         server.server_close()
 
 
