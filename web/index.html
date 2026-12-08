@@ -546,6 +546,18 @@
             <button class="btn sm" onclick="cpCmd({type:'reset'})">Reset Pole</button>
           </div>
 
+          <div class="row" style="margin-bottom:10px;padding:10px;background:#0f172a;border:1px solid var(--border);border-radius:8px;justify-content:space-between">
+            <div>
+              <div style="font-size:12px;font-weight:700">Physical MARS Base Drive (<code>/cmd_vel_skills</code>)</div>
+              <div style="font-size:11px;color:var(--muted)" id="cp-cmdvel">Sim only (0.00 m/s, 0.00 rad/s)</div>
+            </div>
+            <div class="row">
+              <label style="font-size:11px;color:var(--muted)">Speed <strong id="cp-scale-val">50%</strong></label>
+              <input type="range" id="cp-scale" min="0.1" max="1.0" step="0.1" value="0.5" style="width:90px" onchange="cpCmd({type:'set_speed_scale', scale: Number(this.value)})" oninput="document.getElementById('cp-scale-val').textContent=Math.round(this.value*100)+'%'" />
+              <button class="btn danger sm" id="cp-drive-btn" onclick="toggleCpDriveRobot()">Arm Real Robot</button>
+            </div>
+          </div>
+
           <label class="field" id="cp-mag-label">Kick Magnitude: <strong id="cp-mag-val">18&deg;</strong></label>
           <input type="range" id="cp-mag" min="4" max="40" step="1" value="18" oninput="updateCpMagLabel()" />
 
@@ -713,6 +725,14 @@ async function cpCmd(payload) {
   await postJSON('/api/cartpole/command', payload);
 }
 
+async function toggleCpDriveRobot() {
+  const armed = Boolean(STATE && STATE.cartpole && STATE.cartpole.drive_robot);
+  if (!armed) {
+    if (!confirm('Arm real MARS robot drive for Cart-Pole balancing? Make sure the area is clear and someone is ready at the E-stop.')) return;
+  }
+  await cpCmd({ type: 'set_drive_robot', enabled: !armed });
+}
+
 async function perturbRod(fwd, left) {
   const mag = Number(document.getElementById('cp-mag').value);
   if (cpMode === 'kick') {
@@ -760,6 +780,12 @@ function renderCartPole(cp) {
   ctrlEl.textContent = cp.controller_enabled ? 'ON' : 'OFF';
   ctrlEl.style.color = cp.controller_enabled ? '#4ade80' : '#f87171';
   document.getElementById('cp-policy-pill').textContent = cp.policy_label;
+  const driveBtn = document.getElementById('cp-drive-btn');
+  driveBtn.textContent = cp.drive_robot ? 'DISARM Real Robot' : 'Arm Real Robot';
+  driveBtn.className = 'btn sm ' + (cp.drive_robot ? 'danger' : 'success');
+  document.getElementById('cp-cmdvel').textContent = cp.drive_robot
+    ? `LIVE on /cmd_vel_skills: ${cp.cmd_vel[0].toFixed(2)} m/s, ${cp.cmd_vel[1].toFixed(2)} rad/s`
+    : 'Sim only — click Arm Real Robot to drive MARS';
 
   const setBar = (id, val) => {
     const el = document.getElementById(id);

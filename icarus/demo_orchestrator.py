@@ -186,6 +186,9 @@ class CartPoleSim:
         self.proxy_url = proxy_url.rstrip("/") if proxy_url else None
         self.lock = threading.Lock()
         self.controller_enabled = True
+        self.drive_robot = False       # explicit safety arm switch for physical MARS base
+        self.speed_scale = 0.5         # fraction of (0.4 m/s, 1.0 rad/s)
+        self.last_cmd_vel = [0.0, 0.0] # [linear_x m/s, angular_z rad/s] sent to /cmd_vel_skills
         self.has_checkpoint = CARTPOLE_CKPT.exists()
         self.policy_label = (
             f"cartpole_ppo.pt ({CARTPOLE_CKPT.stat().st_size // 1024} KB)"
@@ -250,7 +253,13 @@ class CartPoleSim:
                 self.push_until = time.monotonic() + 0.30
             elif ctype == "toggle_controller":
                 self.controller_enabled = bool(cmd.get("enabled", not self.controller_enabled))
-        return {"ok": True, "proxied": False}
+            elif ctype == "set_drive_robot":
+                self.drive_robot = bool(cmd.get("enabled", False))
+                if not self.drive_robot:
+                    self.last_cmd_vel = [0.0, 0.0]
+            elif ctype == "set_speed_scale":
+                self.speed_scale = max(0.1, min(1.0, float(cmd.get("scale", 0.5))))
+        return {"ok": True, "proxied": False, "drive_robot": self.drive_robot, "speed_scale": self.speed_scale}
 
     def step(self, dt: float) -> None:
         if self.proxy_url:
@@ -298,6 +307,23 @@ class CartPoleSim:
                 self.omega_x, self.omega_y = 0.0, 0.0
                 self.base_vx, self.base_vy = 0.0, 0.0
 
+    def desired_cmd_vel(self) -> tuple[float, float] | None:
+        """Return (linear_x m/s, angular_z rad/s) for the physical robot when drive_robot is armed."""
+        with self.lock:
+            if not self.drive_robot:
+                return None
+            if not self.controller_enabled:
+                self.last_cmd_vel = [0.0, 0.0]
+                return (0.0, 0.0)
+            tilt_deg = math.degrees(min(math.pi / 2, math.hypot(self.theta_x, self.theta_y)))
+            if tilt_deg < 1.2 and abs(self.action[0]) < 0.05 and abs(self.action[1]) < 0.05:
+                self.last_cmd_vel = [0.0, 0.0]
+                return (0.0, 0.0)
+            lin = max(-1.0, min(1.0, float(self.action[0]))) * 0.4 * self.speed_scale
+            ang = max(-1.0, min(1.0, float(self.action[1]))) * 1.0 * self.speed_scale
+            self.last_cmd_vel = [round(lin, 3), round(ang, 3)]
+            return (lin, ang)
+
     def state_dict(self) -> dict[str, Any]:
         with self.lock:
             ax = math.sin(self.theta_x)
@@ -309,6 +335,9 @@ class CartPoleSim:
                 "has_checkpoint": self.has_checkpoint,
                 "policy_label": self.policy_label,
                 "controller_enabled": self.controller_enabled,
+                "drive_robot": self.drive_robot,
+                "speed_scale": round(self.speed_scale, 2),
+                "cmd_vel": list(self.last_cmd_vel),
                 "tilt_deg": round(tilt_deg, 2),
                 "axis": [round(ax, 4), round(ay, 4)],
                 "omega": [round(self.omega_x, 3), round(self.omega_y, 3)],
@@ -440,6 +469,7 @@ class DemoOrchestrator:
 
                 self.goal_pub = self.create_publisher(PoseStamped, "/goal_pose", 10)
                 self.teleop_pub = self.create_publisher(Twist, "/cmd_vel_teleop", 10)
+                self.skills_vel_pub = self.create_publisher(Twist, "/cmd_vel_skills", 10)
                 self.head_pub = self.create_publisher(Int32, "/mars/head/set_position", 10)
                 self.vlm_cmd_pub = self.create_publisher(String, "/icarus/vlm_planner/command", 10)
 
@@ -527,6 +557,12 @@ class DemoOrchestrator:
                 t.linear.x = float(lin)
                 t.angular.z = float(ang)
                 self.teleop_pub.publish(t)
+
+            def send_skills_vel(self, lin: float, ang: float) -> None:
+                t = Twist()
+                t.linear.x = float(lin)
+                t.angular.z = float(ang)
+                self.skills_vel_pub.publish(t)
 
             def send_head(self, deg: int) -> None:
                 m = Int32()
@@ -748,6 +784,7 @@ class DemoOrchestrator:
                 self.mission_active = False
                 self._log("mission", f"Paused mission in state {self.mission_state}.")
         elif action == "abort":
+            self.cartpole.command({"type": "set_drive_robot", "enabled": False})
             with self.lock:
                 self.mission_active = False
                 self.mission_state = "IDLE"
@@ -755,7 +792,10 @@ class DemoOrchestrator:
                 self.goal_m = None
                 self.finder_active = False
                 self.mvp_state = "Idle"
-                self._log("mission", "E-STOP / Mission aborted.")
+                if self._ros_node is not None:
+                    self._ros_node.send_skills_vel(0.0, 0.0)
+                    self._ros_node.send_teleop(0.0, 0.0)
+                self._log("mission", "E-STOP / Mission & Cart-Pole robot drive aborted.")
         elif action == "reset":
             with self.lock:
                 self.mission_active = False
@@ -802,8 +842,17 @@ class DemoOrchestrator:
 
     def _loop(self) -> None:
         dt = 0.05
+        was_driving_cp = False
         while not self._stop.is_set():
             self.cartpole.step(dt)
+            cmd_vel = self.cartpole.desired_cmd_vel()
+            if self._ros_node is not None:
+                if cmd_vel is not None:
+                    self._ros_node.send_skills_vel(cmd_vel[0], cmd_vel[1])
+                    was_driving_cp = True
+                elif was_driving_cp:
+                    self._ros_node.send_skills_vel(0.0, 0.0)
+                    was_driving_cp = False
             self._tick_robot_and_mission(dt)
             time.sleep(dt)
 
