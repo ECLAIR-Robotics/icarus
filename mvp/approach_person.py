@@ -49,10 +49,10 @@ CHANGE_MODE_SERVICE = "/nav/change_mode"
 GOAL_FRAME = "odom"
 BASE_FRAME = "base_footprint"
 OBSERVATION_TIMEOUT_S = 3.5
-TARGET_TOLERANCE_M = 0.45
-CONFIRMATION_FRAMES = 3
+TARGET_TOLERANCE_M = 0.50
+CONFIRMATION_FRAMES = 2
 CONFIRMATION_GAP_S = 2.5
-MAX_APPROACH_M = 2.0
+MAX_APPROACH_M = 4.5
 APPROACH_TIMEOUT_S = 25.0
 MAPFREE_SWITCH_TIMEOUT_S = 45.0
 SEARCH_STEP_RAD = math.radians(12.0)
@@ -235,6 +235,7 @@ class PersonApproach(Node):
                 GoalStatusArray, f"{NAV_ACTION}/_action/status", self._nav_status, latched,
             )
             self.create_subscription(String, "/nav/current_mode", self._on_nav_mode, 10)
+            self.create_subscription(String, "/icarus/slam_navigation/status", self._on_slam_status, latched)
             self.create_subscription(String, "/localization/status", self._on_localization, latched)
 
         self._head_pub = self.create_publisher(Int32, "/mars/head/set_position", 10)
@@ -265,6 +266,16 @@ class PersonApproach(Node):
         if self._nav_mode is not None and self._nav_mode != message.data and self._motion is not None:
             self.request_stop("Innate navigation mode changed")
         self._nav_mode = message.data
+
+    def _on_slam_status(self, message: String) -> None:
+        # /nav/current_mode is VOLATILE, so if approach_person starts after mapping mode is already
+        # active, infer `mapping` from icarus_slam_navigation's latched `active` status.
+        if self._nav_mode is None and message.data.strip() == "active":
+            self._nav_mode = "mapping"
+            self.get_logger().info("Detected active icarus_slam_navigation; using SLAM Toolbox mapping mode.")
+
+    def _effective_clearance(self) -> float:
+        return max(self._clearance, 0.45) if self._nav_mode == "mapping" else self._clearance
 
     def _on_localization(self, message: String) -> None:
         self._localization = message.data
@@ -429,7 +440,7 @@ class PersonApproach(Node):
                     continue
                 if not -0.15 <= point.z - base.z <= 0.65:
                     continue
-                goal = stand_off_goal(base, point, self._clearance)
+                goal = stand_off_goal(base, point, self._effective_clearance())
                 if goal is not None:
                     world, target = item, point
                     self._hold_search = True
@@ -644,7 +655,7 @@ class PersonApproach(Node):
         base = self._base_position()
         if base is None:
             return
-        clearance = max(self._clearance, 0.55) if self._nav_mode == "mapping" else self._clearance
+        clearance = self._effective_clearance()
         goal = stand_off_goal(base, target, clearance)
         if goal is None:
             return
@@ -682,7 +693,7 @@ class PersonApproach(Node):
         base = self._base_position()
         if base is None:
             self.request_stop("Robot base transform became unavailable or stale")
-        elif math.hypot(target.x - base.x, target.y - base.y) <= self._clearance + FRONT_OVERHANG_M:
+        elif math.hypot(target.x - base.x, target.y - base.y) <= self._effective_clearance() + FRONT_OVERHANG_M:
             self.request_stop("Robot reached the stand-off limit", at_stand_off=True)
 
     def _poll_nav(self) -> None:
