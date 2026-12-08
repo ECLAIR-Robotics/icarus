@@ -1,0 +1,6 @@
+/.ultralytics/
+/yolo26s-pose.pt
+/__pycache__/
+/.venv-jetson/
+/yolo26*-pose.engine
+/yolo26*-pose.onnx
