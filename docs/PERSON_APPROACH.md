@@ -1,6 +1,6 @@
 # MARS person approach
 
-The demo detects each person's bounding box and COCO keypoints with YOLO11n Pose. The posture rule looks for a near-horizontal shoulder-to-hip axis, a visible thigh extending in the same direction, and a wide box. It handles side-on views and can report `unknown` for head-on, cropped, or occluded poses. A motion target also needs fresh stereo depth on the torso near floor level. The demo treats lying on the floor as the signal to approach.
+The demo detects each person's bounding box and COCO keypoints with YOLO11n Pose. The posture rule looks for a near-horizontal shoulder-to-hip axis, a visible thigh extending in the same direction, and a wide box. It handles side-on views and can report `unknown` for head-on, cropped, or occluded poses. A motion target also needs fresh stereo depth on the torso near floor level. The demo saves the last confirmed lying position and waits until the person gets up before proposing an approach.
 
 ## Setup on MARS
 
@@ -30,7 +30,7 @@ ros2 topic echo /icarus/person_approach/status
 ros2 topic echo /icarus/person_approach/proposed_goal
 ```
 
-View `/icarus/person_approach/image` with a best-effort ROS image viewer to see each box, posture label, and skeleton. Try standing, sitting, crouching, and lying on the floor at several angles. Check that a person lying side-on roughly 2–3 m away gets an accurate box, `confirmed` status, and a proposed goal about 1.5 m short of their torso. Cover the camera or remove the target and check that the proposed goal stops publishing. A missing stereo stream leaves the node in `waiting_for_stereo`.
+View `/icarus/person_approach/image` with a best-effort ROS image viewer to see each box, posture label, and skeleton. Try standing, sitting, crouching, and lying on the floor at several angles. Have one person lie down side-on roughly 2–3 m away. Check for `confirmed` and `saved_lying_xy_m`. Have them stand up in view near the saved spot. After two consecutive upright detections, the proposed goal should appear about 1.5 m short of the saved spot. Have them walk away and verify the saved coordinates stay fixed. A missing stereo stream leaves the node in `waiting_for_stereo`.
 
 The node pairs `/mars/main_camera/left/image_rect_color`, `/mars/main_camera/depth/image_rect_raw`, and `/mars/main_camera/left/camera_info` by timestamp. It needs calibrated, aligned streams and TF from the camera to `odom`. The approach uses Innate's `/navigate_to_pose` action.
 
@@ -46,17 +46,17 @@ In the robot's own `~/innate-os/config/settings.yaml`, set these values in the e
       max_angular_speed: 0.45
 ```
 
-With a clear indoor path, a stationary volunteer and an operator ready at the robot's Stop control, use Innate's map-free navigation mode and run:
+With a clear indoor path, one volunteer in view and an operator ready at the robot's Stop control, use Innate's map-free navigation mode and run:
 
 ```bash
 ros2 launch icarus person_approach.launch.py enable_motion:=true
 ```
 
-Arm from a second robot terminal. Arming lasts 10 seconds and permits one goal after three fresh confirmations. The goal is capped at 2 m of displacement. The approach cancels on Stop, stale input, lost or moved target, an unconfirmed slow profile, or timeout.
+Arm from a second robot terminal, then have the volunteer lie down and stand again within the 20-second arming window. Three consistent lying frames confirm the floor position. Two upright detections overlapping the last lying box trigger the approach. The goal is capped at 2 m of displacement and stays fixed after being sent, even if the volunteer walks away. The approach cancels on Stop, stale or unusable stereo, missing base TF, an unconfirmed slow profile, or timeout.
 
 ```bash
 ros2 service call /icarus/person_approach/arm std_srvs/srv/Trigger '{}'
 ros2 service call /icarus/person_approach/stop std_srvs/srv/Trigger '{}'
 ```
 
-Verify that the robot stops short of the volunteer, then test an obstructed path and target loss. If the node can't confirm cancellation, use the robot's Stop control.
+Verify that the robot stops short of the saved spot. Then test an obstructed path and an interrupted stereo stream. If the node can't confirm cancellation, use the robot's Stop control.

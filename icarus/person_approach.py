@@ -29,6 +29,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from .lying_position import LyingPosition
 from .person_approach_geometry import (
     Point2,
     stand_off_pose,
@@ -49,7 +50,7 @@ PREFIX = "/icarus/person_approach"
 MAX_TARGET_SHIFT_M = 0.35
 MAX_APPROACH_M = 2.0
 MAX_NAV_SECONDS = 20.0
-ARM_SECONDS = 10.0
+ARM_SECONDS = 20.0
 # Both path following and recovery commands pass through Innate's velocity smoother.
 MAX_LINEAR_MPS = 0.18
 MAX_ANGULAR_RADPS = 0.45
@@ -61,6 +62,7 @@ class Observation:
     detections: list[PersonDetection]
     matches: int
     optical_point: np.ndarray | None
+    stereo_usable: bool
     inference_s: float
 
 
@@ -105,6 +107,7 @@ class PersonApproach:
         self._seen_ns = 0
         self._target: Point2 | None = None
         self._stable = 0
+        self._saved = LyingPosition()
         self._observation: Observation | None = None
         self._detection_state = "waiting_for_stereo"
         self._nav_state = "disarmed" if self._enabled else "motion_disabled"
@@ -112,6 +115,7 @@ class PersonApproach:
         self._armed_after_ns = 0
         self._nav_until = 0.0
         self._nav_target: Point2 | None = None
+        self._active_goal: PoseStamped | None = None
         self._handle: ClientGoalHandle | None = None
         self._cancel_requested = False
         self._cancel_reply: Future | None = None
@@ -179,18 +183,26 @@ class PersonApproach:
             and image.width == depth.width == info.width
             and image.height == depth.height == info.height
         )
-        if len(lying) == 1 and aligned and depth.encoding in ("16UC1", "32FC1"):
-            meters = self._bridge.imgmsg_to_cv2(depth).astype(np.float32)
-            if depth.encoding == "16UC1":
-                meters *= 0.001
-            point = target_from_depth(
-                meters,
-                self._torso_region(lying[0]),
-                np.asarray(info.p).reshape(3, 4),
-                np.asarray(info.r).reshape(3, 3),
-            )
+        stereo_usable = False
+        if aligned and depth.encoding in ("16UC1", "32FC1"):
+            depth_array = self._bridge.imgmsg_to_cv2(depth)
+            scale = 0.001 if depth.encoding == "16UC1" else 1.0
+            sample = depth_array[::8, ::8] * scale
+            stereo_usable = np.count_nonzero((sample >= 0.25) & (sample <= 5.0)) >= 16
+            if stereo_usable and len(lying) == 1:
+                point = target_from_depth(
+                    depth_array.astype(np.float32) * scale,
+                    self._torso_region(lying[0]),
+                    np.asarray(info.p).reshape(3, 4),
+                    np.asarray(info.r).reshape(3, 3),
+                )
         return Observation(
-            image, detections, len(lying), point, time.monotonic() - started
+            image,
+            detections,
+            len(lying),
+            point,
+            stereo_usable,
+            time.monotonic() - started,
         )
 
     def _torso_region(self, person: PersonDetection) -> Box:
@@ -233,6 +245,14 @@ class PersonApproach:
             return
         if self._arm_until and stamp.nanoseconds <= self._armed_after_ns:
             return
+        if self._nav_target is None:
+            self._saved.expire(stamp.nanoseconds / 1e9)
+            standing = None
+            if observation.stereo_usable and len(observation.detections) == 1:
+                person = observation.detections[0]
+                if person.posture == "not_lying":
+                    standing = person.box
+            self._saved.observe_standing(standing)
         if observation.matches != 1:
             self._lose_target(
                 "multiple_matches" if observation.matches else "no_lying_person"
@@ -270,6 +290,11 @@ class PersonApproach:
         self._detection_state = (
             "confirmed" if self._stable >= self._required else "confirming"
         )
+        if self._nav_target is None and self._stable >= self._required:
+            lying_person = next(
+                person for person in observation.detections if person.posture == "lying"
+            )
+            self._saved.save(new_target, lying_person.box, stamp.nanoseconds / 1e9)
 
     def _show_detections(self, observation: Observation) -> None:
         if self._overlay.get_subscription_count() == 0:
@@ -347,11 +372,14 @@ class PersonApproach:
             response.message = "Innate NavigateToPose is unavailable."
         else:
             self._lose_target("waiting_for_fresh_confirmation")
+            self._saved.clear()
             self._armed_after_ns = self._node.get_clock().now().nanoseconds
             self._arm_until = time.monotonic() + ARM_SECONDS
             self._nav_state = "armed"
             response.success = True
-            response.message = "Armed for one approach in the next 10 seconds."
+            response.message = (
+                "Armed for one approach. Lie down, then stand up within 20 seconds."
+            )
         return response
 
     def _stop(
@@ -365,6 +393,7 @@ class PersonApproach:
     def disarm(self, reason: str) -> None:
         self._arm_until = 0.0
         self._nav_state = reason
+        self._saved.clear()
         if self._nav_target is not None:
             self._cancel_requested = True
             self._cancel_if_possible(time.monotonic())
@@ -419,6 +448,7 @@ class PersonApproach:
         self._arm_until = 0.0
         self._nav_until = now + MAX_NAV_SECONDS
         self._nav_target = target
+        self._active_goal = goal
         self._nav_state = "goal_pending"
         self._nav.send_goal_async(NavigateToPose.Goal(pose=goal)).add_done_callback(
             self._on_goal_response
@@ -449,6 +479,8 @@ class PersonApproach:
         self._nav_state = state
         self._handle = None
         self._nav_target = None
+        self._active_goal = None
+        self._saved.clear()
         self._cancel_requested = False
         self._cancel_reply = None
         self._last_cancel = -math.inf
@@ -476,28 +508,34 @@ class PersonApproach:
             self._poll_slow_profile(now)
         self._finish_inference()
         observation = self._observation
-        if observation and not self._fresh(
+        fresh = observation is not None and self._fresh(
             Time.from_msg(observation.image.header.stamp).nanoseconds
-        ):
+        )
+        stereo_usable = fresh and observation is not None and observation.stereo_usable
+        if observation is not None and not fresh:
             self._lose_target("stale_observation")
 
-        base = self._base_position() if self._target is not None else None
-        goal = None
+        goal = self._active_goal
         if self._nav_target is not None:
-            self._monitor_goal(base, now)
-        elif self._arm_until and now >= self._arm_until:
-            self.disarm("arm_expired")
+            self._monitor_goal(
+                self._nav_target, self._base_position(), stereo_usable, now
+            )
+        else:
+            if self._arm_until and now >= self._arm_until:
+                self.disarm("arm_expired")
+            self._saved.expire(self._node.get_clock().now().nanoseconds / 1e9)
+            target = self._saved.target
+            if stereo_usable and self._saved.ready and target is not None:
+                base = self._base_position()
+                if base is not None:
+                    goal = self._make_goal(base, target)
+                    if goal is not None and self._arm_until and self._slow_profile(now):
+                        self._send_goal(goal, target, now)
 
-        if (
-            base is not None
-            and self._target is not None
-            and self._stable >= self._required
-        ):
-            goal = self._make_goal(base, self._target)
-            if goal is not None:
-                self._proposal.publish(goal)
-                if self._arm_until and self._slow_profile(now):
-                    self._send_goal(goal, self._target, now)
+        if self._cancel_requested:
+            goal = None
+        if goal is not None:
+            self._proposal.publish(goal)
 
         self._status.publish(
             String(
@@ -520,6 +558,8 @@ class PersonApproach:
                         if observation
                         else [],
                         "target_xy_m": self._target,
+                        "saved_lying_xy_m": self._nav_target or self._saved.target,
+                        "ready_to_approach_saved_position": self._saved.ready,
                         "frame": self._goal_frame,
                         "proposed_goal_xy_m": [
                             goal.pose.position.x,
@@ -533,21 +573,18 @@ class PersonApproach:
             )
         )
 
-    def _monitor_goal(self, base: Point2 | None, now: float) -> None:
+    def _monitor_goal(
+        self, target: Point2, base: Point2 | None, stereo_usable: bool, now: float
+    ) -> None:
         if self._cancel_requested:
             self._cancel_if_possible(now)
         elif not self._slow_profile(now):
             self.disarm("slow_profile_lost")
         elif now >= self._nav_until:
             self.disarm("approach_timeout")
-        elif base is None or self._target is None:
-            self.disarm("target_or_tf_lost")
-        elif (
-            self._nav_target is not None
-            and math.dist(self._nav_target, self._target) > MAX_TARGET_SHIFT_M
-        ):
-            self.disarm("target_moved")
-        elif math.dist(base, self._target) < self._clearance - 0.15:
+        elif not stereo_usable or base is None:
+            self.disarm("stereo_or_tf_lost")
+        elif math.dist(base, target) < self._clearance - 0.15:
             self.disarm("stand_off_guard")
 
     def close(self) -> None:
