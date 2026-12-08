@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ICARUS vision RL debug</title>
+<style>
+  :root { --bg:#111418; --panel:#1a1f26; --line:#2b323c; --text:#d7dde5; --dim:#8a95a3; --acc:#4fa3ff; --red:#ff5c5c; --org:#ffa24a; --grn:#4cd964; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; gap:12px; align-items:center; padding:8px 14px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:15px; margin:0 10px 0 0; }
+  nav button, button { background:#232a33; color:var(--text); border:1px solid var(--line); border-radius:5px; padding:4px 10px; cursor:pointer; }
+  nav button.on { background:var(--acc); color:#000; border-color:var(--acc); }
+  select, input[type=range] { background:#232a33; color:var(--text); border:1px solid var(--line); border-radius:4px; padding:3px; }
+  main { padding:12px 14px; }
+  .tab { display:none; } .tab.on { display:block; }
+  .grid { display:grid; gap:10px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  .card h3 { margin:0 0 6px; font-size:12px; color:var(--dim); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  canvas { display:block; max-width:100%; }
+  .muted { color:var(--dim); }
+  table { border-collapse:collapse; font-size:12px; } td { padding:1px 8px 1px 0; vertical-align:top; } td:first-child { color:var(--dim); }
+  .thumbs { display:grid; grid-template-columns:repeat(auto-fill, minmax(200px,1fr)); gap:8px; }
+  .thumb { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:4px; cursor:pointer; font-size:11px; }
+  .thumb img { width:100%; display:block; border-radius:4px; }
+  .thumb.sel { outline:2px solid var(--acc); }
+  .pill { display:inline-block; padding:0 6px; border-radius:9px; font-size:11px; background:#2b323c; }
+  .lying { background:#5a1f1f; } .not_lying,.stand,.sit_floor,.sit_chair { background:#1f3a5a; } .ambiguous,.unlabelled { background:#444; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-start; }
+  .imgwrap { position:relative; } .imgwrap canvas { position:absolute; left:0; top:0; pointer-events:none; }
+  #status { margin-left:auto; color:var(--dim); font-size:12px; }
+  .legend span { margin-right:10px; } .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:3px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ICARUS · vision RL</h1>
+  <select id="run"></select>
+  <nav>
+    <button data-tab="train" class="on">Training</button>
+    <button data-tab="episodes">Episodes</button>
+    <button data-tab="real">Real vs sim</button>
+    <button data-tab="people">People</button>
+    <button data-tab="config">Config</button>
+  </nav>
+  <label class="muted"><input type="checkbox" id="auto" checked> auto-refresh</label>
+  <span id="status"></span>
+</header>
+<main>
+  <section id="tab-train" class="tab on">
+    <div class="muted" id="train-note"></div>
+    <div class="grid" id="charts" style="grid-template-columns:repeat(auto-fill,minmax(360px,1fr))"></div>
+  </section>
+
+  <section id="tab-episodes" class="tab">
+    <div class="row" style="margin-bottom:8px">
+      <label>dump <select id="dump"></select></label>
+      <label>episode <select id="episode"></select></label>
+      <span class="muted" id="ep-info"></span>
+    </div>
+    <div class="row">
+      <div class="card">
+        <h3>Camera <span class="muted" id="frame-info"></span></h3>
+        <div class="row" style="margin-bottom:4px">
+          <label><input type="radio" name="view" value="gray" checked> encoder input (randomized)</label>
+          <label><input type="radio" name="view" value="rgb"> raw render</label>
+          <label><input type="checkbox" id="show-mask" checked> target mask</label>
+          <label>heatmap <select id="prompt"></select></label>
+          <label>opacity <input type="range" id="heat-alpha" min="0" max="100" value="55"></label>
+        </div>
+        <div class="imgwrap" id="camwrap"><img id="cam" width="640" height="480"><canvas id="camover" width="640" height="480"></canvas></div>
+      </div>
+      <div class="card">
+        <h3>Top-down (truth: solid, odometry: dashed)</h3>
+        <canvas id="map" width="480" height="480"></canvas>
+        <div class="legend muted"><span><i class="sw" style="background:var(--red)"></i>target</span><span><i class="sw" style="background:var(--org)"></i>distractor</span><span><i class="sw" style="background:#6c7a89"></i>wall/obstacle</span><span><i class="sw" style="background:var(--acc)"></i>robot + camera FOV</span></div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:10px">
+      <h3>Step <span id="step-label"></span></h3>
+      <input type="range" id="step" min="0" max="0" value="0" style="width:100%">
+      <div class="row"><button id="play">▶ play</button><span class="muted">← → keys step; frames exist every encode (5 steps)</span></div>
+    </div>
+    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(420px,1fr)); margin-top:10px">
+      <div class="card"><h3>Reward terms & visibility</h3><canvas id="ep-chart" width="620" height="220"></canvas></div>
+      <div class="card"><h3>Actions (forward, turn)</h3><canvas id="act-chart" width="620" height="160"></canvas></div>
+      <div class="card"><h3>Policy vision input at this frame: max logit per column (rows: prompts)</h3><canvas id="feat-cols" width="620" height="150"></canvas><canvas id="feat-pca" width="620" height="120"></canvas></div>
+      <div class="card"><h3>Randomized parameters (this episode)</h3><div id="dr"></div></div>
+    </div>
+  </section>
+
+  <section id="tab-real" class="tab">
+    <div class="row">
+      <div class="card"><h3>Best "a person" patch, PCA dims 1-2: real frames vs sim worlds (latest dump)</h3><canvas id="scatter" width="560" height="460"></canvas>
+        <div class="legend muted"><span><i class="sw" style="background:var(--red)"></i>real lying</span><span><i class="sw" style="background:#5fa8ff"></i>real not lying</span><span><i class="sw" style="background:#999"></i>real ambiguous</span><span><i class="sw" style="background:#ffb36b"></i>sim target visible</span><span><i class="sw" style="background:#2e5a88"></i>sim target not visible</span></div></div>
+      <div class="card"><h3>max p(prompt) per frame</h3><label>prompt <select id="hist-prompt"></select></label><canvas id="hist" width="560" height="420"></canvas></div>
+    </div>
+    <div class="card" style="margin-top:10px"><h3>Real robot frames (click for heatmap)</h3>
+      <div class="row" style="margin-bottom:6px"><label>heatmap <select id="real-prompt"></select></label><span class="muted" id="real-sel"></span></div>
+      <div class="imgwrap" style="margin-bottom:8px"><img id="real-big" width="640" height="480"><canvas id="real-over" width="640" height="480"></canvas></div>
+      <div class="thumbs" id="real-grid"></div></div>
+  </section>
+
+  <section id="tab-people" class="tab">
+    <div class="row" style="margin-bottom:8px"><label>class <select id="people-cls"><option value="">all</option><option>lying</option><option>sit_floor</option><option>sit_chair</option><option>stand</option></select></label><span class="muted">each variant rendered once at 2 m, 45°, from the robot camera; p = encoder's max sigmoid over patches</span></div>
+    <div class="thumbs" id="people-grid"></div>
+  </section>
+
+  <section id="tab-config" class="tab"><div class="card"><pre id="config" style="white-space:pre-wrap"></pre></div></section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const api = (path, params = {}) => fetch(path + "?" + new URLSearchParams(params)).then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e)));
+const fileUrl = p => "/file?" + new URLSearchParams({ path: p });
+const S = { run: null, spec: null, dump: null, ep: null, epData: null, step: 0, frameIdx: -1, frameData: null, prompts: [] };
+const COLORS = ["#4fa3ff", "#ff5c5c", "#4cd964", "#ffa24a", "#c77dff", "#ffd60a", "#7ee0d0", "#ff8fab"];
+const status = t => $("#status").textContent = t;
+
+// ---------- generic drawing
+function lineChart(cv, series, { yLabel = "", xLabel = "", marker = null } = {}) {
+  const c = cv.getContext("2d"), W = cv.width, H = cv.height, P = { l: 44, r: 8, t: 8, b: 22 };
+  c.clearRect(0, 0, W, H); c.font = "11px system-ui";
+  const pts = series.flatMap(s => s.data); if (!pts.length) { c.fillStyle = "#8a95a3"; c.fillText("no data", 10, 20); return; }
+  let x0 = Math.min(...pts.map(p => p[0])), x1 = Math.max(...pts.map(p => p[0])), y0 = Math.min(...pts.map(p => p[1])), y1 = Math.max(...pts.map(p => p[1]));
+  if (x1 === x0) x1 = x0 + 1; if (y1 === y0) { y1 += 1; y0 -= 1; }
+  const pad = (y1 - y0) * 0.05; y0 -= pad; y1 += pad;
+  const X = x => P.l + (x - x0) / (x1 - x0) * (W - P.l - P.r), Y = y => H - P.b - (y - y0) / (y1 - y0) * (H - P.t - P.b);
+  c.strokeStyle = "#2b323c"; c.fillStyle = "#8a95a3";
+  for (let i = 0; i <= 4; i++) { const y = y0 + (y1 - y0) * i / 4; c.beginPath(); c.moveTo(P.l, Y(y)); c.lineTo(W - P.r, Y(y)); c.stroke(); c.fillText(+y.toPrecision(3), 2, Y(y) + 4); }
+  c.fillText(+x0.toPrecision(4), P.l, H - 6); c.fillText(+x1.toPrecision(4), W - P.r - 40, H - 6);
+  series.forEach((s, i) => {
+    c.strokeStyle = s.color || COLORS[i % COLORS.length]; c.lineWidth = 1.5; c.beginPath();
+    s.data.forEach((p, j) => j ? c.lineTo(X(p[0]), Y(p[1])) : c.moveTo(X(p[0]), Y(p[1]))); c.stroke();
+  });
+  let lx = P.l + 4; series.forEach((s, i) => { if (!s.name) return; c.fillStyle = s.color || COLORS[i % COLORS.length]; c.fillText(s.name, lx, P.t + 10); lx += c.measureText(s.name).width + 12; });
+  if (marker !== null) { c.strokeStyle = "#fff"; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(X(marker), P.t); c.lineTo(X(marker), H - P.b); c.stroke(); c.setLineDash([]); }
+}
+function heat(v) { // 0..1 -> rgb (inferno-ish)
+  const t = Math.max(0, Math.min(1, v)); return [Math.round(255 * Math.min(1, t * 1.8)), Math.round(255 * Math.max(0, t * 1.4 - 0.4)), Math.round(255 * Math.max(0, (t - 0.75) * 4) * 0.8 + 60 * (1 - t))];
+}
+function drawHeat(cv, probs, prompt, alpha, scaleTo = null) { // probs [24][24][P]
+  const c = cv.getContext("2d"); c.clearRect(0, 0, cv.width, cv.height); if (!probs) return;
+  const n = probs.length, cw = cv.width / n, ch = cv.height / n;
+  let mx = 0; for (const r of probs) for (const p of r) mx = Math.max(mx, p[prompt]);
+  const norm = scaleTo || Math.max(mx, 0.2);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const v = probs[i][j][prompt] / norm; const [r, g, b] = heat(v); c.fillStyle = `rgba(${r},${g},${b},${alpha * v})`; c.fillRect(j * cw, i * ch, cw + 0.5, ch + 0.5); }
+  c.fillStyle = "#fff"; c.font = "12px system-ui"; c.fillText(`max p = ${mx.toFixed(3)}`, 6, cv.height - 8);
+}
+
+// ---------- runs
+async function loadRuns() {
+  const runs = await api("/api/runs"); const sel = $("#run"); const cur = sel.value;
+  sel.innerHTML = runs.map(r => `<option value="${r.run}">${r.run} · ${r.dumps} dumps · ${r.checkpoints.slice(-1)[0] || "no ckpt"}</option>`).join("");
+  if (cur && runs.some(r => r.run === cur)) sel.value = cur; else if (runs.length) sel.value = runs[0].run;
+  if (sel.value !== S.run) { S.run = sel.value; await onRun(); }
+}
+async function onRun() {
+  S.spec = await api("/api/spec", { run: S.run }).catch(() => null);
+  S.prompts = S.spec ? S.spec.prompts : [];
+  for (const id of ["#prompt", "#real-prompt", "#hist-prompt"]) $(id).innerHTML = S.prompts.map((p, i) => `<option value="${i}">${p}</option>`).join("");
+  $("#config").textContent = JSON.stringify(S.spec, null, 1);
+  S.dump = null; await refresh(true);
+}
+async function refresh(full = false) {
+  if (!S.run) return;
+  const active = document.querySelector("nav button.on").dataset.tab;
+  try {
+    if (active === "train" || full) await loadScalars();
+    if (active === "episodes" || full) await loadDumps();
+    if (full) { loadReal().catch(e => console.warn(e)); loadPeople().catch(e => console.warn(e)); }
+    status("updated " + new Date().toLocaleTimeString());
+  } catch (e) { status("error: " + (e.error || e)); }
+}
+
+// ---------- training curves
+const KEY_TAGS = ["Train/mean_reward", "Train/mean_episode_length", "Episode/success", "Episode/collision", "Episode/timeout", "Episode/seen_target", "Episode/coverage", "Episode/has_person", "Episode/distractors", "Loss/value", "Loss/surrogate", "Loss/entropy", "Loss/learning_rate", "Policy/mean_std", "Perf/total_fps", "Perf/collection_time", "Perf/learning_time"];
+async function loadScalars() {
+  const data = await api("/api/scalars", { run: S.run });
+  const tags = Object.keys(data); const ord = t => { const i = KEY_TAGS.findIndex(k => t.startsWith(k)); return i < 0 ? 100 : i; };
+  tags.sort((a, b) => ord(a) - ord(b) || a.localeCompare(b));
+  const box = $("#charts"); box.innerHTML = "";
+  $("#train-note").textContent = tags.length ? `${tags.length} scalars · last iteration ${Math.max(...tags.map(t => data[t].slice(-1)[0][0]))}` : "no TensorBoard events yet (the first iteration takes a few minutes to start)";
+  for (const t of tags) {
+    const card = document.createElement("div"); card.className = "card";
+    const last = data[t].slice(-1)[0][1];
+    card.innerHTML = `<h3>${t} <span class="muted">${(+last).toPrecision(4)}</span></h3>`;
+    const cv = document.createElement("canvas"); cv.width = 520; cv.height = 170; card.appendChild(cv); box.appendChild(card);
+    const raw = data[t], k = Math.max(1, Math.floor(raw.length / 60)), sm = raw.map((p, i) => { const w = raw.slice(Math.max(0, i - k), i + 1); return [p[0], w.reduce((a, q) => a + q[1], 0) / w.length]; });
+    lineChart(cv, [{ data: raw, color: "#3a4b5f" }, { data: sm, color: "#4fa3ff" }]);
+  }
+}
+
+// ---------- episodes
+async function loadDumps() {
+  const dumps = await api("/api/dumps", { run: S.run }); const sel = $("#dump"); const prevLatest = sel.options.length && sel.value === sel.options[sel.options.length - 1].value;
+  sel.innerHTML = dumps.map(d => `<option>${d}</option>`).join("");
+  if (!dumps.length) { $("#ep-info").textContent = "no debug dumps yet (every " + (S.spec?.cfg?.DEBUG_EVERY_STEPS || "?") + " env steps)"; return; }
+  if (!S.dump || prevLatest || !dumps.includes(S.dump)) S.dump = dumps[dumps.length - 1];
+  sel.value = S.dump; await loadDump();
+}
+async function loadDump() {
+  const idx = await api("/api/dump", { run: S.run, dump: S.dump });
+  const sel = $("#episode"); const cur = S.ep;
+  sel.innerHTML = idx.episodes.map(e => `<option value="${e.name}">${e.name} · ${e.steps} steps · ${e.has_person ? "person" : "no person"} · ${e.outcome}</option>`).join("");
+  S.ep = idx.episodes.some(e => e.name === cur) ? cur : (idx.episodes.find(e => e.name.startsWith("last")) || idx.episodes[0])?.name;
+  sel.value = S.ep; await loadEpisode();
+}
+async function loadEpisode() {
+  if (!S.ep) return;
+  S.epData = await api("/api/episode", { run: S.run, dump: S.dump, ep: S.ep });
+  const e = S.epData, last = e.steps[e.steps.length - 1] || {};
+  $("#step").max = Math.max(0, e.steps.length - 1); S.step = Math.min(S.step, e.steps.length - 1); $("#step").value = S.step;
+  const tgt = e.people.find(p => p.role === "target");
+  $("#ep-info").textContent = `episode #${e.id} env ${e.env} · ${e.has_person ? "target: " + tgt.variant + " (" + tgt.cls + ")" : "nobody lying"} · ${e.people.length - (e.has_person ? 1 : 0)} distractors · seen: ${last.seen} · final clearance ${last.target_clearance}`;
+  $("#dr").innerHTML = "<table>" + Object.entries(e.dr).map(([k, v]) => `<tr><td>${k}</td><td>${Array.isArray(v) ? v.join(", ") : v}</td></tr>`).join("") + "</table>" +
+    "<table style='margin-top:6px'>" + e.people.map(p => `<tr><td>${p.role}</td><td>${p.variant} <span class="pill ${p.cls}">${p.cls}</span></td></tr>`).join("") + "</table>";
+  S.frameIdx = -1; drawEpisodeCharts(); await showStep();
+}
+function drawEpisodeCharts() {
+  const st = S.epData.steps, m = S.step;
+  lineChart($("#ep-chart"), [
+    { name: "explore ×20", data: st.map((s, i) => [i, s.explore * 20]) },
+    { name: "first seen", data: st.map((s, i) => [i, s.first_seen]) },
+    { name: "visible px /2000", data: st.map((s, i) => [i, s.visible_px / 2000]) },
+    { name: "target clearance m", data: st.map((s, i) => [i, Math.min(s.target_clearance, 6)]) },
+    { name: "seen", data: st.map((s, i) => [i, s.seen ? 1 : 0]) },
+    { name: "arrived zone", data: st.map((s, i) => [i, s.in_zone ? 0.9 : 0]) },
+    { name: "hold /10 steps", data: st.map((s, i) => [i, (s.hold || 0) / 10]) },
+    { name: "still (stop)", data: st.map((s, i) => [i, s.still ? 0.8 : 0]) },
+  ], { marker: m });
+  lineChart($("#act-chart"), [{ name: "forward", data: st.map((s, i) => [i, s.action[0]]) }, { name: "turn", data: st.map((s, i) => [i, s.action[1]]) }], { marker: m });
+}
+async function showStep() {
+  const e = S.epData; if (!e) return; const s = e.steps[S.step];
+  $("#step-label").textContent = `${S.step} / ${e.steps.length - 1}` + (s ? ` · seen ${s.seen} · visible ${s.visible_px}px · clearance ${s.clearance}` : "");
+  // the frame rendered at or before this step
+  let k = -1; e.frames.forEach((f, i) => { if (f.step <= S.step) k = i; });
+  if (k !== S.frameIdx) {
+    S.frameIdx = k;
+    if (k >= 0) {
+      const base = `debug/${S.dump}/${S.ep}`;
+      const view = document.querySelector("input[name=view]:checked").value;
+      $("#cam").src = fileUrl(`${S.run}/${base}/${view}_${String(k).padStart(4, "0")}.jpg`);
+      S.frameData = await api("/api/frame", { run: S.run, dump: S.dump, ep: S.ep, k });
+      $("#frame-info").textContent = `frame ${k} (step ${e.frames[k].step}) · target ${e.frames[k].visible_px}px`;
+    } else { S.frameData = null; $("#cam").removeAttribute("src"); }
+  }
+  drawOverlay(); drawMap(); drawFeatures(); drawEpisodeCharts();
+}
+function drawOverlay() {
+  const cv = $("#camover"); const c = cv.getContext("2d");
+  drawHeat(cv, S.frameData?.probs, +$("#prompt").value, $("#heat-alpha").value / 100);
+  const f = S.epData?.frames[S.frameIdx];
+  if ($("#show-mask").checked && f && f.has_mask) {
+    const img = new Image(); img.onload = () => { const t = document.createElement("canvas"); t.width = img.width; t.height = img.height; const tc = t.getContext("2d"); tc.drawImage(img, 0, 0); const d = tc.getImageData(0, 0, t.width, t.height);
+      for (let i = 0; i < d.data.length; i += 4) { const on = d.data[i] > 128; d.data[i] = 80; d.data[i + 1] = 255; d.data[i + 2] = 120; d.data[i + 3] = on ? 90 : 0; }
+      tc.putImageData(d, 0, 0); c.drawImage(t, 0, 0, cv.width, cv.height); };
+    img.src = fileUrl(`${S.run}/debug/${S.dump}/${S.ep}/mask_${String(S.frameIdx).padStart(4, "0")}.png`);
+  }
+}
+function drawMap() {
+  const e = S.epData, cv = $("#map"), c = cv.getContext("2d"), W = cv.width; c.clearRect(0, 0, W, W);
+  const span = 5.2, sc = W / (2 * span), X = x => W / 2 + x * sc, Y = y => W / 2 - y * sc;
+  c.strokeStyle = "#2b323c"; c.lineWidth = 1; for (let g = -5; g <= 5; g++) { c.beginPath(); c.moveTo(X(g), 0); c.lineTo(X(g), W); c.moveTo(0, Y(g)); c.lineTo(W, Y(g)); c.stroke(); }
+  c.strokeStyle = "#556"; c.setLineDash([4, 4]); c.strokeRect(X(-e.room_half[0]), Y(e.room_half[1]), 2 * e.room_half[0] * sc, 2 * e.room_half[1] * sc); c.setLineDash([]);
+  const obb = (xy, yaw, half, fill, stroke) => { c.save(); c.translate(X(xy[0]), Y(xy[1])); c.rotate(-yaw); c.fillStyle = fill; c.strokeStyle = stroke; c.fillRect(-half[0] * sc, -half[1] * sc, 2 * half[0] * sc, 2 * half[1] * sc); c.strokeRect(-half[0] * sc, -half[1] * sc, 2 * half[0] * sc, 2 * half[1] * sc); c.restore(); };
+  for (const s of e.shapes) { if (s.round > 0) { c.fillStyle = "#6c7a89"; c.beginPath(); c.arc(X(s.xy[0]), Y(s.xy[1]), s.round * sc, 0, 7); c.fill(); } else obb(s.xy, s.yaw, s.half, "#6c7a89", "#8796a8"); }
+  for (const p of e.people) { obb(p.xy, p.yaw, p.half, p.role === "target" ? "rgba(255,92,92,.6)" : "rgba(255,162,74,.5)", p.role === "target" ? "#ff5c5c" : "#ffa24a"); c.fillStyle = "#fff"; c.font = "10px system-ui"; c.fillText(p.cls, X(p.xy[0]) + 4, Y(p.xy[1]) - 4); }
+  const st = e.steps.slice(0, S.step + 1);
+  const path = (key, color, dash) => { c.strokeStyle = color; c.setLineDash(dash); c.lineWidth = 1.5; c.beginPath(); st.forEach((s, i) => i ? c.lineTo(X(s[key][0]), Y(s[key][1])) : c.moveTo(X(s[key][0]), Y(s[key][1]))); c.stroke(); c.setLineDash([]); };
+  path("pose", "#4fa3ff", []); path("est", "#9ccaff", [4, 3]);
+  st.forEach(s => { if (s.first_seen > 0) { c.fillStyle = "#4cd964"; c.beginPath(); c.arc(X(s.pose[0]), Y(s.pose[1]), 5, 0, 7); c.fill(); } });
+  const s = e.steps[S.step]; if (!s) return;
+  const [x, y, th] = s.pose, L = S.spec?.cfg?.FOV_LEFT ?? 0.925, R = S.spec?.cfg?.FOV_RIGHT ?? 0.789, rng = 3.5;
+  c.fillStyle = s.seen ? "rgba(76,217,100,.12)" : "rgba(79,163,255,.12)"; c.beginPath(); c.moveTo(X(x), Y(y)); c.arc(X(x), Y(y), rng * sc, -(th + L), -(th - R)); c.closePath(); c.fill();
+  c.fillStyle = "#4fa3ff"; c.beginPath(); c.arc(X(x), Y(y), 0.2 * sc, 0, 7); c.fill();
+  c.strokeStyle = "#fff"; c.beginPath(); c.moveTo(X(x), Y(y)); c.lineTo(X(x + 0.35 * Math.cos(th)), Y(y + 0.35 * Math.sin(th))); c.stroke();
+}
+function drawFeatures() {
+  const f = S.frameData?.features, P = S.prompts.length, D = (S.spec?.pca_dims) || 8, G = 24, per = P + D + 1;
+  const c1 = $("#feat-cols").getContext("2d"), c2 = $("#feat-pca").getContext("2d"); c1.clearRect(0, 0, 620, 150); c2.clearRect(0, 0, 620, 120);
+  if (!f) return;
+  const cw = 560 / G, rh = 130 / P; c1.font = "10px system-ui";
+  for (let p = 0; p < P; p++) { c1.fillStyle = "#8a95a3"; c1.fillText(String(p), 2, 12 + p * rh + rh / 2);
+    for (let col = 0; col < G; col++) { const v = 1 / (1 + Math.exp(-10 * f[col * per + p])); const [r, g, b] = heat(v / 0.5); c1.fillStyle = `rgb(${r},${g},${b})`; c1.fillRect(40 + col * cw, 4 + p * rh, cw - 1, rh - 1); } }
+  c1.fillStyle = "#8a95a3"; c1.fillText("image left → right (cols); rows = prompts 0-" + (P - 1) + " (see Config); color = sigmoid(max logit)", 40, 148);
+  for (let col = 0; col < G; col++) { const row = f[col * per + P + D]; c2.fillStyle = "#4fa3ff"; c2.fillRect(40 + col * cw, 4 + row * 50, cw - 1, 3);
+    for (let d = 0; d < Math.min(D, 4); d++) { const v = f[col * per + P + d]; c2.fillStyle = COLORS[d + 1]; c2.fillRect(40 + col * cw + d * cw / 4, 90 - Math.max(-30, Math.min(30, v * 3)), cw / 4 - 1, Math.max(-30, Math.min(30, v * 3))); } }
+  c2.fillStyle = "#8a95a3"; c2.fillText("row of most person-like patch (top) · PCA dims 1-4 of that patch (bars)", 40, 116);
+}
+
+// ---------- real vs sim
+async function loadReal() {
+  S.real = await api("/api/real", { run: S.run });
+  const grid = $("#real-grid"); grid.innerHTML = "";
+  S.real.frames.forEach((f, i) => { const d = document.createElement("div"); d.className = "thumb"; d.innerHTML = `<img loading="lazy" src="${fileUrl(`${S.run}/real_debug/${f.image}`)}"><span class="pill ${f.label}">${f.label}</span> ${f.capture} #${f.index}<br><span class="muted">p(lying) ${f.max_probs[0].toFixed(2)} · p(person) ${f.max_probs[2].toFixed(2)}</span>`; d.onclick = () => showReal(i, d); grid.appendChild(d); });
+  const dumps = await api("/api/dumps", { run: S.run }); S.simFeat = dumps.length ? await api("/api/sim_features", { run: S.run, dump: dumps[dumps.length - 1] }) : {};
+  drawScatter(); drawHist();
+}
+async function showReal(i, el) {
+  document.querySelectorAll("#real-grid .thumb").forEach(t => t.classList.remove("sel")); el?.classList.add("sel");
+  const f = S.real.frames[i]; S.realSel = i; $("#real-big").src = fileUrl(`${S.run}/real_debug/${f.image}`);
+  const d = await api("/api/real_frame", { run: S.run, capture: f.capture, index: f.index }); S.realProbs = d.probs;
+  $("#real-sel").textContent = `${f.capture} #${f.index} · ${f.label}`; drawHeat($("#real-over"), S.realProbs, +$("#real-prompt").value, 0.6);
+}
+function drawScatter() {
+  const cv = $("#scatter"), c = cv.getContext("2d"), W = cv.width, H = cv.height; c.clearRect(0, 0, W, H);
+  const real = S.real?.frames || [], sim = S.simFeat?.pca || [];
+  const pts = [...real.map(f => f.pca_best), ...sim]; if (!pts.length) return;
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const X = x => 20 + (x - x0) / (x1 - x0 || 1) * (W - 40), Y = y => H - 20 - (y - y0) / (y1 - y0 || 1) * (H - 40);
+  sim.forEach((p, i) => { c.fillStyle = S.simFeat.visible_px[i] >= (S.spec?.cfg?.SEEN_MIN_PIXELS || 400) ? "rgba(255,179,107,.55)" : "rgba(46,90,136,.55)"; c.fillRect(X(p[0]) - 1.5, Y(p[1]) - 1.5, 3, 3); });
+  real.forEach(f => { c.fillStyle = f.label === "lying" ? "#ff5c5c" : f.label === "not_lying" ? "#5fa8ff" : "#999"; c.beginPath(); c.arc(X(f.pca_best[0]), Y(f.pca_best[1]), 4, 0, 7); c.fill(); });
+}
+function drawHist() {
+  const p = +$("#hist-prompt").value, real = S.real?.frames || [], sim = S.simFeat?.probs || [], vis = S.simFeat?.visible_px || [];
+  const groups = [
+    { name: "real lying", color: "#ff5c5c", v: real.filter(f => f.label === "lying").map(f => f.max_probs[p]) },
+    { name: "real not lying", color: "#5fa8ff", v: real.filter(f => f.label === "not_lying").map(f => f.max_probs[p]) },
+    { name: "sim target visible", color: "#ffb36b", v: sim.filter((_, i) => vis[i] >= 400).map(q => q[p]) },
+    { name: "sim target not visible", color: "#2e5a88", v: sim.filter((_, i) => vis[i] < 400).map(q => q[p]) },
+  ];
+  const bins = 25, series = groups.map(g => { const h = new Array(bins).fill(0); g.v.forEach(x => h[Math.min(bins - 1, Math.floor(x * bins / 0.6))]++); const n = g.v.length || 1; return { name: `${g.name} (${g.v.length})`, color: g.color, data: h.map((y, i) => [(i + 0.5) * 0.6 / bins, y / n]) }; });
+  lineChart($("#hist"), series);
+}
+
+// ---------- people
+async function loadPeople() {
+  S.people = await api("/api/people", { run: S.run }); renderPeople();
+}
+function renderPeople() {
+  const cls = $("#people-cls").value, grid = $("#people-grid"); grid.innerHTML = "";
+  for (const it of (S.people?.items || []).filter(i => !cls || i.cls === cls)) { const d = document.createElement("div"); d.className = "thumb";
+    d.innerHTML = `<img loading="lazy" src="${fileUrl(`${S.run}/people_gallery/${it.image}`)}"><span class="pill ${it.cls}">${it.cls}</span> ${it.character}<br><span class="muted">${it.action} f${it.frame} · p(lying) ${it.max_probs[0].toFixed(2)} · p(person) ${it.max_probs[2].toFixed(2)}</span>`; grid.appendChild(d); }
+}
+
+// ---------- wiring
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => { document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b)); document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.id === "tab-" + b.dataset.tab)); refresh(); });
+$("#run").onchange = () => { S.run = $("#run").value; onRun(); };
+$("#dump").onchange = () => { S.dump = $("#dump").value; loadDump(); };
+$("#episode").onchange = () => { S.ep = $("#episode").value; loadEpisode(); };
+$("#step").oninput = () => { S.step = +$("#step").value; showStep(); };
+document.querySelectorAll("input[name=view]").forEach(r => r.onchange = () => { S.frameIdx = -2; showStep(); });
+$("#show-mask").onchange = drawOverlay; $("#prompt").onchange = drawOverlay; $("#heat-alpha").oninput = drawOverlay;
+$("#real-prompt").onchange = () => S.realProbs && drawHeat($("#real-over"), S.realProbs, +$("#real-prompt").value, 0.6);
+$("#hist-prompt").onchange = drawHist; $("#people-cls").onchange = renderPeople;
+let playing = null; $("#play").onclick = () => { if (playing) { clearInterval(playing); playing = null; $("#play").textContent = "▶ play"; return; } $("#play").textContent = "■ stop"; playing = setInterval(() => { if (S.step >= +$("#step").max) { clearInterval(playing); playing = null; $("#play").textContent = "▶ play"; return; } S.step++; $("#step").value = S.step; showStep(); }, 100); };
+document.addEventListener("keydown", e => { if (!$("#tab-episodes").classList.contains("on")) return; if (e.key === "ArrowRight") S.step = Math.min(+$("#step").max, S.step + 1); else if (e.key === "ArrowLeft") S.step = Math.max(0, S.step - 1); else return; $("#step").value = S.step; showStep(); });
+loadRuns(); setInterval(() => { if ($("#auto").checked) loadRuns().then(() => refresh()); }, 30000);
+</script>
+</body>
+</html>

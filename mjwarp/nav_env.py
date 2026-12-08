@@ -209,6 +209,11 @@ def _shape_names() -> list[str]:
 
 
 class MarsNavEnv(VecEnv):
+    # Hooks for task variants (distress_env.py): how far the goal spawns from the robot, and the
+    # radius around the goal that obstacles must keep clear of.
+    goal_min_distance: float = MIN_GOAL_DISTANCE
+    goal_obstacle_clearance: float = GOAL_RADIUS + OBSTACLE_SPAWN_CLEARANCE
+
     def __init__(self, num_envs: int, device: str = "cuda:0") -> None:
         self.num_envs = num_envs
         self.num_actions = 2
@@ -224,8 +229,10 @@ class MarsNavEnv(VecEnv):
         torch.cuda.set_stream(stream)
         wp.set_stream(wp.stream_from_torch(stream))
 
-        mj_model = build_model(_scene_xml())
-        self.sim = MarsWarpEnv(num_envs, control_hz=CONTROL_HZ, mj_model=mj_model, nconmax=NCONMAX, njmax=NJMAX)
+        mj_model = build_model(self._scene_xml())
+        self.sim = MarsWarpEnv(
+            num_envs, control_hz=CONTROL_HZ, mj_model=mj_model, nconmax=NCONMAX, njmax=NJMAX, batch_sizes=self._model_batch_sizes()
+        )
         self._init_constants(mj_model)
         self._init_views()
         self._chunk_graph = self._capture_chunk()
@@ -235,6 +242,13 @@ class MarsNavEnv(VecEnv):
         self._init_state()
         self._reset_worlds()
         self._obs = self._compute_obs()
+
+    def _scene_xml(self) -> str:
+        return _scene_xml()
+
+    def _model_batch_sizes(self) -> dict[str, int]:
+        """Model fields to give one copy per world (for per-world randomization); none here."""
+        return {}
 
     def _init_constants(self, m: mujoco.MjModel) -> None:
         dev = self.device
@@ -326,9 +340,9 @@ class MarsNavEnv(VecEnv):
         self._qvel.masked_fill_(diverged[:, None], 0.0)
         self._update_odometry()
 
-        goal_dist = torch.linalg.norm(self.goal - self._pose()[:, :2], dim=1)
+        goal_dist = self._goal_distance()
         clearance = self._clearance(self._robot_center())
-        reached = goal_dist < GOAL_RADIUS
+        reached = self._reached(goal_dist)
         collided = clearance < 0.0
         terminated = (reached | collided) & ~diverged
         timed_out = ((self.episode_length_buf >= self.max_episode_length) | diverged) & ~terminated
@@ -340,7 +354,8 @@ class MarsNavEnv(VecEnv):
             + REWARD_COLLISION * collided
             + REWARD_TIME
             + REWARD_PROXIMITY * ((PROXIMITY_MARGIN - clearance).clamp(min=0.0) / PROXIMITY_MARGIN)
-            + REWARD_ACTION_RATE * (self.action_history[:, 0] - self.action_history[:, 1]).square().sum(dim=1),
+            + REWARD_ACTION_RATE * (self.action_history[:, 0] - self.action_history[:, 1]).square().sum(dim=1)
+            + self._extra_reward(),
         )
         self.prev_goal_dist = goal_dist
 
@@ -354,6 +369,7 @@ class MarsNavEnv(VecEnv):
                 "Episode/timeout": timed_out[dones].float(),
                 "Episode/diverged": diverged[dones].float(),
                 "Episode/odom_error_m": odom_error[dones],
+                **self._extra_log(dones),
             },
         }
 
@@ -361,6 +377,23 @@ class MarsNavEnv(VecEnv):
         self._reset_worlds()
         self._obs = self._compute_obs()
         return self._obs, rewards, dones, extras
+
+    def _goal_distance(self) -> torch.Tensor:
+        """True distance (m) still to cover; progress reward is its decrease."""
+        return torch.linalg.norm(self.goal - self._pose()[:, :2], dim=1)
+
+    def _reached(self, goal_dist: torch.Tensor) -> torch.Tensor:
+        # Reads the module global at call time: verify_deploy.py turns it off by setting it.
+        return goal_dist < GOAL_RADIUS
+
+    def _extra_reward(self) -> torch.Tensor | float:
+        return 0.0
+
+    def _extra_log(self, dones: torch.Tensor) -> dict[str, torch.Tensor]:
+        return {}
+
+    def _on_reset(self, keep) -> None:  # noqa: ANN001 -- the masked-select closure from _reset_worlds
+        """Called after the layout and robot pose of reset worlds are written, before forward."""
 
     def _push(self) -> None:
         pushed = torch.rand(self.num_envs, device=self.device) < PUSH_PROB
@@ -461,7 +494,8 @@ class MarsNavEnv(VecEnv):
         for name in ("action_history", "cmd_history", "motor_vel", "meas_vel"):
             setattr(self, name, keep(torch.zeros_like(getattr(self, name)), getattr(self, name)))
         self.episode_length_buf.masked_fill_(mask, 0)
-        self.prev_goal_dist = keep(torch.linalg.norm(self.goal - pose[:, :2], dim=1), self.prev_goal_dist)
+        self._on_reset(keep)
+        self.prev_goal_dist = keep(self._goal_distance(), self.prev_goal_dist)
         wp.capture_launch(self._forward_graph)
 
     def _sample_layout(self) -> tuple[torch.Tensor, ...]:
@@ -474,7 +508,7 @@ class MarsNavEnv(VecEnv):
         robot_pose = torch.cat((robot_xy, ((rand(1) * 2 - 1) * math.pi)), dim=1)
         goal = (rand(2) * 2 - 1) * spawn_half
         for _ in range(10):
-            too_close = torch.linalg.norm(goal - robot_xy, dim=1) < MIN_GOAL_DISTANCE
+            too_close = torch.linalg.norm(goal - robot_xy, dim=1) < self.goal_min_distance
             goal = torch.where(too_close[:, None], (rand(2) * 2 - 1) * spawn_half, goal)
 
         wall_offset = room_half + WALL_HALF_THICKNESS
@@ -500,7 +534,7 @@ class MarsNavEnv(VecEnv):
         spawn_clear = ROBOT_RADIUS + abs(ROBOT_CENTER_OFFSET) + OBSTACLE_SPAWN_CLEARANCE
         is_obstacle = torch.arange(N_SHAPES, device=dev) >= N_WALLS
         active &= ~is_obstacle | (self._shape_distance(robot_xy, shapes_xy, shapes_yaw) > spawn_clear)
-        active &= ~is_obstacle | (self._shape_distance(goal, shapes_xy, shapes_yaw) > GOAL_RADIUS + OBSTACLE_SPAWN_CLEARANCE)
+        active &= ~is_obstacle | (self._shape_distance(goal, shapes_xy, shapes_yaw) > self.goal_obstacle_clearance)
         shapes_xy = torch.where(active[..., None], shapes_xy, self._park_xy)
         return room_half, robot_pose, goal, shapes_xy, shapes_yaw
 
@@ -557,15 +591,20 @@ class MarsNavEnv(VecEnv):
         distance = torch.linalg.norm(delta, dim=1, keepdim=True)
         return torch.cat((body / GOAL_OBS_SCALE, distance / GOAL_OBS_SCALE, heading.cos()[:, None], heading.sin()[:, None]), 1)
 
+    def _actor_task_obs(self) -> torch.Tensor:
+        """What the actor knows about its target; here the goal from odometry."""
+        return self._goal_features(self.est_pose)
+
+    def _critic_task_obs(self, pose: torch.Tensor) -> torch.Tensor:
+        return self._goal_features(pose)
+
     def _compute_obs(self) -> TensorDict:
         self.scan_age += CONTROL_DT
         fresh = self.scan_age >= self.scan_period
         self.scan_age = torch.where(fresh, self.scan_age - self.scan_period, self.scan_age)
         self.scan_obs = torch.where(fresh[:, None], self._bin(self._noisy_scan()), self.scan_obs)
         history = self.action_history.flatten(1)
-        actor = torch.cat(
-            (self.scan_obs, self._goal_features(self.est_pose), self.meas_vel / self._max_cmd, history), dim=1
-        )
+        actor = torch.cat((self.scan_obs, self._actor_task_obs(), self.meas_vel / self._max_cmd, history), dim=1)
 
         pose = self._pose()
         vel = self._qvel[:, self._base_dofs]
@@ -586,7 +625,8 @@ class MarsNavEnv(VecEnv):
             dim=1,
         )
         critic = torch.cat(
-            (self._bin(self._scan_ranges()), self._goal_features(pose), true_vel / self._max_cmd, history, hidden), dim=1
+            (self._bin(self._scan_ranges()), self._critic_task_obs(pose), true_vel / self._max_cmd, history, hidden),
+            dim=1,
         )
         return TensorDict({"policy": actor, "critic": critic}, batch_size=[self.num_envs], device=self.device)
 

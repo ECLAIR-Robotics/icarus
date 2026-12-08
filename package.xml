@@ -16,6 +16,8 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <!-- Optional, faster policy backend (rl_nav_node falls back to numpy): pip install onnxruntime -->
+  <!-- distress_node (frozen OWL-ViT) needs torch and transformers, which rosdep can't resolve on the
+       Jetson: install JetPack's torch wheel, then pip install "transformers>=4.45,<5". -->
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

@@ -20,7 +20,11 @@ from pathlib import Path
 import torch
 from rsl_rl.runners import OnPolicyRunner
 
+from distress_env import DistressEnv
 from nav_env import MarsNavEnv
+from vision_env import VisionDistressEnv
+
+TASKS = {"nav": MarsNavEnv, "distress": DistressEnv, "vision": VisionDistressEnv}
 
 TRAIN_CFG = {
     "num_steps_per_env": 32,
@@ -57,12 +61,46 @@ TRAIN_CFG = {
 }
 
 
+# The vision task's actor is recurrent: it has to remember what it saw (the encoder only sees
+# what is in view) and where it has been.
+TASK_CFG = {
+    "vision": {
+        "save_interval": 25,  # ~4 min: jobs on shared queues end abruptly
+        "actor": {
+            "class_name": "RNNModel",
+            "rnn_type": "gru",
+            "rnn_hidden_dim": 256,
+            "rnn_num_layers": 1,
+            "hidden_dims": [256, 128],
+            "activation": "elu",
+            "obs_normalization": True,
+            "distribution_cfg": {"class_name": "GaussianDistribution", "init_std": 0.8},
+        },
+        "critic": {
+            "class_name": "RNNModel",
+            "rnn_type": "gru",
+            "rnn_hidden_dim": 256,
+            "rnn_num_layers": 1,
+            "hidden_dims": [256, 128],
+            "activation": "elu",
+            "obs_normalization": True,
+        },
+    },
+}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--task",
+        choices=sorted(TASKS),
+        default="nav",
+        help="nav: goal reaching; distress: find a person via the VLM prior; vision: from rendered frames via the frozen VLM",
+    )
     parser.add_argument("--num-envs", type=int, default=4096, help="worlds per GPU")
     parser.add_argument("--max-iterations", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--log-dir", type=Path, default=Path(__file__).resolve().parent / "logs" / "nav")
+    parser.add_argument("--log-dir", type=Path, default=None, help="default: logs/<task>")
     parser.add_argument("--resume", type=Path, default=None, help="checkpoint (model_*.pt) to continue from")
     args = parser.parse_args()
 
@@ -72,9 +110,14 @@ def main() -> None:
     device = f"cuda:{local_rank}"
     torch.manual_seed(args.seed + rank)  # different worlds per GPU; rsl_rl syncs the weights
 
-    env = MarsNavEnv(args.num_envs, device=device)
-    log_dir = args.log_dir / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    runner = OnPolicyRunner(env, TRAIN_CFG, log_dir=str(log_dir), device=device)
+    env = TASKS[args.task](args.num_envs, device=device)
+    log_dir = (args.log_dir or Path(__file__).resolve().parent / "logs" / args.task) / datetime.now().strftime(
+        "%Y-%m-%d_%H-%M-%S"
+    )
+    if rank == 0 and hasattr(env, "save_artifacts"):  # vision: PCA, spec, and the debug dumps for debug_ui
+        env.save_artifacts(log_dir)
+    cfg = {**TRAIN_CFG, **TASK_CFG.get(args.task, {})}
+    runner = OnPolicyRunner(env, cfg, log_dir=str(log_dir), device=device)
     if args.resume is not None:
         runner.load(str(args.resume), map_location=device)
     runner.learn(args.max_iterations, init_at_random_ep_len=True)

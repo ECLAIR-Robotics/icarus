@@ -34,6 +34,7 @@ setup(
             'icarus_node = icarus.icarus_node:main',
             'rl_nav_node = icarus.rl_nav_node:main',
             'rl_nav_unsafe_node = icarus.rl_nav_unsafe_node:main',
+            'distress_node = icarus.distress_node:main',
         ],
     },
 )

@@ -29,9 +29,11 @@ class MarsWarpEnv:
         mj_model: mujoco.MjModel | None = None,
         nconmax: int | None = None,
         njmax: int | None = None,
+        batch_sizes: dict[str, int] | None = None,
     ) -> None:
         self.mj_model = mj_model if mj_model is not None else build_model()
-        self.model = mjw.put_model(self.mj_model)
+        # batch_sizes: model fields with one copy per world (domain randomization), see mjw.put_model.
+        self.model = mjw.put_model(self.mj_model, batch_sizes)
         self.data = mjw.make_data(self.mj_model, nworld=nworld, nconmax=nconmax, njmax=njmax)
         self.nworld = nworld
         self.control_period = 1.0 / control_hz

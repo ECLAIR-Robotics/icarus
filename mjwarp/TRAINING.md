@@ -201,3 +201,83 @@ nohup python plot_rewards.py --watch > logs/plot_rewards.out 2>&1 &   # redraw e
   at 17 cm. Keep any new visual markers out of the beams' plane, or the policy will see them.
 - `innate-os/` is a read-only submodule. The robot model comes from it through
   `_driver_pkg.py`; don't edit it.
+
+## Distress task: find a person lying down (`--task distress`)
+
+`distress_env.py` (`DistressEnv`, a `MarsNavEnv` subclass through the hooks `_scene_xml`,
+`_goal_distance`, `_reached`, `_on_reset`, `_actor_task_obs`, `_critic_task_obs`, `_extra_log`)
+replaces the odometry goal with the output of a frozen open-vocabulary detector. The robot side
+is `icarus/distress/prior.py` + `icarus/distress_node.py`.
+
+- **Target**: a collidable 1.74 x 0.44 x 0.22 m box (a person lying down) at least 2 m from the
+  spawn. Success means stopping within 0.5-0.75 m of their outline while facing them (+/-35 deg);
+  touching them is a collision. Up to 3 **decoys** (upright people: 0.5 m wide, 1.2 m tall
+  cylinders) block the view and end the episode if touched. They have no physical contacts, so
+  they don't overflow njmax, but the lidar sees them.
+- **What the actor sees instead of the goal** (24 values): 16 angular "prior" bins across +/-1 rad,
+  their max, and the last-seen estimate in the odometry frame (body xy, distance, heading, seen
+  flag, age). A bin holds the score of an *accepted* box covering it, else 0. A box is accepted if
+  it scores at least 0.4 and is at least 1.5x wider than tall, or, within 2 m, its top is under
+  0.6 m by depth. The sim does not render images: it simulates that output, including:
+  - the camera's asymmetric view (+53/-45 deg),
+  - occlusion by walls, obstacles and decoys,
+  - misses that grow with distance,
+  - end-on targets failing the shape gate beyond depth range,
+  - rare accepted decoys and false hits,
+  - 0.15-0.6 s latency.
+- **Calibrated from robot captures.** `prior_model.json` (next to `distress_env.py`) overrides the
+  detector constants. It is written by `distress_tests/tools/fit_prior_model.py` from labelled
+  captures:
+
+  ```bash
+  tools/capture.sh <name>
+  python tools/score_frames.py <name> ../icarus
+  # label <name>/labels.json
+  python tools/fit_prior_model.py ../icarus/mjwarp/prior_model.json
+  ```
+
+  The first fit (2026-12-07) used 45 frames: 11 of 11 lying detected, 0 of 34 false alarms.
+  Latency on the Jetson and score against distance are not measured yet.
+- **Bias toward the prior**: potential-based shaping, Phi = 2 * max_k(bin_k * cos(angle_k)).
+- `python train.py --task distress` (or `./train.sh --task distress ...`) logs to `logs/distress/`.
+  As a baseline, a hand-written "turn toward the strongest bin" controller succeeds in about 69% of
+  episodes (9% collisions).
+- Not done yet: `play.py --export` and a robot-side runner for this policy. The observation
+  contract is `distress_env.deploy_spec()`.
+
+## Vision task (`--task vision`)
+
+`vision_env.py` trains the distress policy from rendered head-camera frames through the frozen
+OWL-ViT. There is no hand-coded posture rule: the actor (a GRU) sees the lidar, the odometry, its
+last actions, and the encoder's output compressed per image column. For each of the 24 columns
+that is the max logit per prompt, plus the 8-dim PCA embedding and the row of the most
+person-like patch. The PCA is fitted on the real robot captures and saved as `vision_pca.npz`.
+
+**Rewards (ground truth, sim only):**
+- Floor coverage until the lying target has been seen (≥ 400 of its pixels in a frame).
+- After that, progress toward the target, and a bonus for arriving next to it while facing it.
+- Collisions with walls, obstacles or people end the episode with a penalty.
+- 20 % of episodes have nobody lying down.
+
+**Domain randomization:** see the docstring at the top of `vision_env.py`.
+
+**Setup:**
+1. Build the people library once: `distress_tests/tools/build_people.py`. It retargets Isaac People
+   characters into lying / sitting / standing poses and writes `$SCRATCH/icarus_humans/people`.
+2. Run training through `train_vision.slurm`. Submit it from a login node; it uses every GPU on the node.
+
+Each run directory gets:
+- `vision_spec.json` and `vision_pca.npz` (the robot side needs both);
+- `real_debug/`: the robot captures through the same encoder;
+- `people_gallery/`: every pose variant, rendered and scored;
+- `debug/step_*`: dumps of four worlds' episodes, with frames, masks, heatmaps, policy inputs,
+  reward terms and randomized parameters.
+
+**Browser debug UI:** `python debug_ui/server.py --root $SCRATCH/icarus_vision_runs`. The batch
+job starts it too. It has tabs for training curves, an episode player (camera, top-down map,
+rewards, policy input, randomization), real-vs-sim feature comparisons, the people gallery, and
+the config.
+
+To reach it from a laptop, open a tunnel:
+`ssh -N -L 8890:<node>:8890 <user>@stampede3.tacc.utexas.edu`, then go to
+`http://localhost:8890/?token=<$SCRATCH/icarus_vision_runs/debug_ui_token>`.
