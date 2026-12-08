@@ -1,0 +1,35 @@
+rtabmap:
+  ros__parameters:
+    map_frame_id: map
+    publish_tf: true
+    subscribe_depth: true
+    subscribe_rgb: true
+    subscribe_scan: true
+    subscribe_scan_cloud: false
+    approx_sync: true
+    approx_sync_max_interval: 0.08
+    qos_image: 2
+    qos_camera_info: 2
+    qos_scan: 2
+    qos_odom: 1
+    topic_queue_size: 20
+    sync_queue_size: 20
+    wait_for_transform: 0.2
+    # Core RTAB-Map parameters use string values in its ROS interface.
+    Rtabmap/DetectionRate: '2.0'
+    Mem/DepthCompressionFormat: '.png'
+    Reg/Strategy: '2'
+    Reg/Force3DoF: 'true'
+    RGBD/OptimizeFromGraphEnd: 'false'
+    RGBD/ProximityBySpace: 'true'
+    RGBD/ProximityPathMaxNeighbors: '10'
+    Grid/Sensor: '2'
+    Grid/3D: 'true'
+    Grid/CellSize: '0.05'
+    Grid/RangeMin: '0.25'
+    Grid/RangeMax: '10.0'
+    Grid/MaxGroundHeight: '0.1'
+    Grid/MaxObstacleHeight: '1.5'
+    Grid/NormalsSegmentation: 'false'
+    Icp/PointToPlane: 'false'
+    Icp/VoxelSize: '0.05'
