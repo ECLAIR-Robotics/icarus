@@ -26,6 +26,7 @@ setup(
         (os.path.join('share', package_name, 'web', 'vision_rl'), glob('web/vision_rl/*')),
         (os.path.join('share', package_name, 'web', 'mvp'), glob('web/mvp/*')),
         (os.path.join('share', package_name, 'vlm_planner'), ['vlm_planner/slam_map.png', 'vlm_planner/people_memory.json']),
+        (os.path.join('share', package_name, 'cartpole'), ['mjwarp/Checkpoint_Saves/cartpole_ppo.npz']),
         # rl_nav_unsafe_node's legacy export (untracked; nothing is installed when it's absent).
         (os.path.join('share', package_name, 'rl_nav', 'legacy_policy'),
             glob('mjwarp/nav/exported/policy.onnx*') + glob('mjwarp/nav/exported/policy_io.json')),

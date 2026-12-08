@@ -66,6 +66,21 @@ def _resolve_web_root() -> Path:
 WEB_ROOT = _resolve_web_root()
 CARTPOLE_CKPT = REPO_ROOT / "mjwarp" / "Checkpoint_Saves" / "cartpole_ppo.pt"
 
+
+def _resolve_cartpole_npz() -> Path | None:
+    cand = REPO_ROOT / "mjwarp" / "Checkpoint_Saves" / "cartpole_ppo.npz"
+    if cand.exists():
+        return cand
+    try:
+        from ament_index_python.packages import get_package_share_directory
+
+        installed = Path(get_package_share_directory("icarus")) / "cartpole" / "cartpole_ppo.npz"
+        if installed.exists():
+            return installed
+    except Exception:
+        pass
+    return None
+
 # Exact reward / cost function specification from mjwarp/nav_env.py and mjwarp/vision_env.py
 RL_COST_FUNCTION_SPEC = {
     "policy_name": "VisionDistressEnv (GRU Actor-Critic, rsl_rl PPO)",
@@ -189,32 +204,42 @@ class CartPoleSim:
         self.lock = threading.Lock()
         self.controller_enabled = True
         self.drive_robot = False       # explicit safety arm switch for physical MARS base
-        self.speed_scale = 0.5         # fraction of (0.4 m/s, 1.0 rad/s)
+        self.speed_scale = 0.7         # fraction of (0.4 m/s, 1.0 rad/s)
         self.last_cmd_vel = [0.0, 0.0] # [linear_x m/s, angular_z rad/s] sent to /cmd_vel_skills
-        self.has_checkpoint = CARTPOLE_CKPT.exists()
+        npz_path = _resolve_cartpole_npz()
+        self._ppo_weights: dict[str, np.ndarray] | None = None
+        if npz_path is not None:
+            try:
+                self._ppo_weights = dict(np.load(npz_path))
+            except Exception:
+                self._ppo_weights = None
+        self.has_checkpoint = self._ppo_weights is not None or CARTPOLE_CKPT.exists()
         self.policy_label = (
-            f"cartpole_ppo.pt ({CARTPOLE_CKPT.stat().st_size // 1024} KB)"
-            if self.has_checkpoint
-            else "LQR/PD Stabilizer (placeholder)"
+            "Lalith cartpole_ppo.pt (PPO live)"
+            if self._ppo_weights is not None
+            else "LQR/PD Stabilizer (fallback)"
         )
+        self._obs_hist = np.zeros((4, 7), dtype=np.float32)
         self.reset()
 
     def reset(self) -> None:
         with self.lock:
             self.theta_x = 0.03   # forward tilt rad
             self.theta_y = -0.02  # left tilt rad
-            self.omega_x = 0.0
-            self.omega_y = 0.0
+            self.omega_x = 0.0    # forward tilt rate (pole.py +y angular vel)
+            self.omega_y = 0.0    # left tilt rate (pole.py -x angular vel)
             self.base_x = 0.0
             self.base_y = 0.0
             self.base_vx = 0.0
             self.base_vy = 0.0
             self.base_yaw = 0.0
+            self.yaw_rate = 0.0
             self.action = [0.0, 0.0]
             self.push_f = 0.0
             self.push_l = 0.0
             self.push_until = 0.0
             self.falls = 0
+            self._obs_hist[:] = 0.0
             self.last_t = time.monotonic()
 
     def command(self, cmd: dict[str, Any]) -> dict[str, Any]:
@@ -263,6 +288,27 @@ class CartPoleSim:
                 self.speed_scale = max(0.1, min(1.0, float(cmd.get("scale", 0.5))))
         return {"ok": True, "proxied": False, "drive_robot": self.drive_robot, "speed_scale": self.speed_scale}
 
+    def _ppo_infer(self) -> tuple[float, float]:
+        """Run Lalith's trained 28->64->64->2 Tanh PPO actor (mjwarp/policy.py)."""
+        assert self._ppo_weights is not None
+        obs7 = np.array([
+            math.sin(self.theta_x),
+            math.sin(self.theta_y),
+            -self.omega_y,          # pole.py omega_x: rotation about +x tilts toward -y
+            self.omega_x,           # pole.py omega_y: rotation about +y tilts toward +x
+            0.0,
+            self.base_vx / 2.0,
+            self.yaw_rate / 6.0,
+        ], dtype=np.float32)
+        self._obs_hist[:-1] = self._obs_hist[1:]
+        self._obs_hist[-1] = obs7
+        x = self._obs_hist.reshape(-1)
+        w = self._ppo_weights
+        h = np.tanh(w["w0"] @ x + w["b0"])
+        h = np.tanh(w["w1"] @ h + w["b1"])
+        act = np.tanh(w["w2"] @ h + w["b2"])
+        return float(act[0]), float(act[1])
+
     def step(self, dt: float) -> None:
         if self.proxy_url:
             return
@@ -271,18 +317,22 @@ class CartPoleSim:
             pf = self.push_f if now < self.push_until else 0.0
             pl = self.push_l if now < self.push_until else 0.0
 
-            # Stabilizing base acceleration (simulates PPO/PD pole balancer driving under COM)
             if self.controller_enabled:
-                ax_cmd = 18.0 * self.theta_x + 4.8 * self.omega_x + 0.8 * self.base_vx + 0.25 * self.base_x
-                ay_cmd = 18.0 * self.theta_y + 4.8 * self.omega_y + 0.8 * self.base_vy + 0.25 * self.base_y
-                ax_cmd = max(-7.5, min(7.5, ax_cmd))
-                ay_cmd = max(-7.5, min(7.5, ay_cmd))
-                self.action = [
-                    round(max(-1.0, min(1.0, ax_cmd / 6.0)), 3),
-                    round(max(-1.0, min(1.0, ay_cmd / 6.0)), 3),
-                ]
+                if self._ppo_weights is not None:
+                    fwd_act, turn_act = self._ppo_infer()
+                    self.action = [round(fwd_act, 3), round(turn_act, 3)]
+                    self.yaw_rate = turn_act * 1.0
+                else:
+                    fwd_act = max(-1.0, min(1.0, (18.0 * self.theta_x + 4.8 * self.omega_x) / 6.0))
+                    turn_act = max(-1.0, min(1.0, (-18.0 * self.theta_y - 4.8 * self.omega_y) / 6.0))
+                    self.action = [round(fwd_act, 3), round(turn_act, 3)]
+                    self.yaw_rate = turn_act * 1.0
+                # Virtual cart acceleration responds to the policy action so the rod stabilizes visually
+                ax_cmd = max(-7.5, min(7.5, 6.5 * fwd_act + 10.0 * self.theta_x + 3.0 * self.omega_x))
+                ay_cmd = max(-7.5, min(7.5, -6.5 * turn_act + 10.0 * self.theta_y + 3.0 * self.omega_y))
             else:
                 ax_cmd, ay_cmd = 0.0, 0.0
+                self.yaw_rate = 0.0
                 self.action = [0.0, 0.0]
 
             # Sub-step inverted pendulum ODE
@@ -321,14 +371,9 @@ class CartPoleSim:
             if tilt_deg < 1.0 and abs(self.base_vx) < 0.03 and abs(self.base_vy) < 0.03 and abs(self.action[0]) < 0.04:
                 self.last_cmd_vel = [0.0, 0.0]
                 return (0.0, 0.0)
-            # Combine velocity tracking + immediate corrective acceleration so the physical base
-            # visibly lunges under the virtual rod above motor deadband.
-            raw_lin = 0.65 * self.base_vx + 0.35 * float(self.action[0]) * 0.4
-            raw_ang = 0.90 * self.base_vy + 0.60 * float(self.action[1])
-            max_lin = 0.4 * self.speed_scale
-            max_ang = 1.0 * self.speed_scale
-            lin = max(-max_lin, min(max_lin, raw_lin * max(1.0, self.speed_scale * 1.4)))
-            ang = max(-max_ang, min(max_ang, raw_ang * max(1.0, self.speed_scale * 1.4)))
+            # Drive MARS directly from the PPO policy's (forward, turn) output scaled by speed_scale
+            lin = max(-1.0, min(1.0, float(self.action[0]))) * 0.4 * self.speed_scale
+            ang = max(-1.0, min(1.0, float(self.action[1]))) * 1.0 * self.speed_scale
             self.last_cmd_vel = [round(lin, 3), round(ang, 3)]
             return (lin, ang)
 
