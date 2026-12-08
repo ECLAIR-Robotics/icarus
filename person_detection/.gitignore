@@ -1,0 +1,3 @@
+/.ultralytics/
+/yolo26s-pose.pt
+/__pycache__/
