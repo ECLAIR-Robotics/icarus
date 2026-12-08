@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rescue Priority Map</title>
+<meta name="claude:search" content="Interactive rescue-priority map built from a robot SLAM occupancy grid. Rooms are colored regions; the page ranks them by remembered people count (fewest first = most urgent) and animates a safe route from the entry through every ranked room and back. Edit per-room counts to re-rank live. Also known as a search-and-rescue route planner or floor-plan triage map.">
+<style>
+:root {
+  --bg: #f4f5f8; --surface: #ffffff; --surface-2: #eceff5; --text: #141821; --muted: #566074;
+  --border: #d6dbe5; --accent: #1b57d6; --accent-text: #ffffff; --ok: #12853a; --danger: #cf2424;
+  --shadow: 0 1px 2px rgba(15, 23, 42, .06), 0 6px 20px rgba(15, 23, 42, .06);
+  --radius: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e1117; --surface: #161b24; --surface-2: #1f2633; --text: #e9ecf3; --muted: #9ba5b8;
+    --border: #2a3346; --accent: #7aa5ff; --accent-text: #0b1020; --ok: #4cc77a; --danger: #ff6b6b;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 6px 20px rgba(0, 0, 0, .35);
+  }
+}
+* { box-sizing: border-box; }
+html { color-scheme: light dark; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+h1, h2, p, ul, ol { margin: 0; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.top {
+  display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between;
+  padding: 16px max(16px, calc((100vw - 1280px) / 2)); border-bottom: 1px solid var(--border); background: var(--surface);
+}
+.top h1 { font-size: 1.25rem; letter-spacing: -.01em; }
+.top p { color: var(--muted); font-size: .9rem; }
+.top-actions { display: flex; align-items: center; gap: 10px; }
+.badge {
+  padding: 4px 10px; border-radius: 999px; font-size: .8rem; font-weight: 600;
+  background: color-mix(in srgb, var(--danger) 14%, var(--surface)); color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--surface));
+}
+.btn {
+  min-height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface); font-weight: 600;
+}
+.btn:hover { background: var(--surface-2); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.btn.primary:hover { filter: brightness(1.08); }
+.link { background: none; border: 0; color: var(--accent); padding: 6px 0; font-weight: 600; text-align: left; }
+.link:hover { text-decoration: underline; }
+
+.layout {
+  display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 20px; align-items: start;
+  max-width: 1280px; margin: 0 auto; padding: 20px 16px 40px;
+}
+.stage, .panel section {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.stage { padding: 16px; }
+.canvas-wrap { display: flex; justify-content: center; background: var(--surface-2); border-radius: 10px; padding: 10px; }
+canvas { display: block; max-width: 100%; border-radius: 6px; touch-action: manipulation; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-top: 14px; }
+.controls input[type=range] { flex: 1 1 180px; min-width: 140px; accent-color: var(--accent); height: 28px; }
+.controls label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: .9rem; }
+.controls select { min-height: 36px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 0 8px; }
+.controls input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+.now { margin-top: 12px; min-height: 2.9em; color: var(--text); }
+
+.panel { display: grid; gap: 16px; }
+.panel section { padding: 16px; }
+.panel h2 { font-size: 1rem; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 12px; }
+.panel h2 small { color: var(--muted); font-weight: 400; font-size: .8rem; }
+
+.rooms { list-style: none; padding: 0; display: grid; gap: 10px; }
+.room { padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.room.hot { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+.room-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.swatch { width: 14px; height: 14px; border-radius: 4px; border: 1px solid rgba(0, 0, 0, .25); flex: none; }
+.room-head strong { font-size: .95rem; }
+.room-head .meta { color: var(--muted); font-size: .8rem; margin-right: auto; }
+.pill { padding: 2px 9px; border-radius: 999px; font-size: .78rem; font-weight: 700; white-space: nowrap; }
+.pill.muted { background: var(--surface-2); color: var(--muted); }
+.seg { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+.seg button {
+  min-height: 40px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); font-weight: 600;
+}
+.seg button[aria-checked=true] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.seg button:hover:not([aria-checked=true]) { background: color-mix(in srgb, var(--accent) 12%, var(--surface-2)); }
+
+.order { list-style: none; padding: 0; display: grid; gap: 6px; }
+.order li { display: block; }
+.step {
+  width: 100%; display: grid; grid-template-columns: 44px 1fr auto; gap: 4px 10px; align-items: center; text-align: left;
+  padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+}
+.step:hover { background: var(--surface-2); }
+.step.current { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.step.done .rank::after { content: " ✓"; }
+.step .rank { grid-row: span 2; justify-self: center; min-width: 40px; text-align: center; padding: 6px 0; border-radius: 8px; font-weight: 700; font-size: .85rem; }
+.step .what { font-weight: 600; }
+.step .dist { color: var(--muted); font-size: .82rem; white-space: nowrap; }
+.step .via { grid-column: 2 / 4; color: var(--muted); font-size: .82rem; }
+.empty { color: var(--muted); }
+
+.legend ul { list-style: none; padding: 0; display: grid; gap: 8px; color: var(--muted); font-size: .88rem; }
+.legend li { display: flex; align-items: center; gap: 10px; }
+.legend .dot { width: 18px; height: 18px; border-radius: 50%; flex: none; border: 1px solid rgba(0,0,0,.3); }
+.legend .ramp { width: 60px; height: 14px; border-radius: 7px; flex: none; background: linear-gradient(90deg, rgb(215,40,40), rgb(235,185,30)); }
+.foot { color: var(--muted); font-size: .82rem; margin-top: 10px; }
+
+@media (max-width: 920px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .seg button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>Rescue priority map</h1>
+    <p>Fewest people first &middot; routed through mapped space only</p>
+  </div>
+  <div class="top-actions">
+    <span class="badge" id="simBadge" hidden>Simulated data</span>
+    <button class="btn" id="exportBtn" type="button">Copy memory JSON</button>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="stage" aria-label="Map and route">
+    <div class="canvas-wrap"><canvas id="map" role="img" aria-label="Map"></canvas></div>
+    <div class="controls">
+      <button class="btn primary" id="play" type="button">Play route</button>
+      <button class="btn" id="restart" type="button">Restart</button>
+      <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Route progress">
+      <label>Speed
+        <select id="speed" aria-label="Playback speed">
+          <option value="0.5">0.5&times;</option><option value="1" selected>1&times;</option>
+          <option value="2">2&times;</option><option value="4">4&times;</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="showRooms" checked> Rooms</label>
+      <label><input type="checkbox" id="showRoute" checked> Route</label>
+    </div>
+    <p class="now" id="now" aria-live="polite"></p>
+  </section>
+
+  <aside class="panel">
+    <section aria-labelledby="roomsTitle">
+      <h2 id="roomsTitle">People remembered <small>set what the robot has seen</small></h2>
+      <ul class="rooms" id="rooms"></ul>
+      <button class="link" id="reset" type="button">Reset to saved memory</button>
+    </section>
+    <section aria-labelledby="orderTitle">
+      <h2 id="orderTitle">Visit order <small id="total"></small></h2>
+      <ol class="order" id="order"></ol>
+    </section>
+    <section class="legend" aria-labelledby="legendTitle">
+      <h2 id="legendTitle">How to read this</h2>
+      <ul>
+        <li><span class="ramp"></span>P1 (red) = fewest people, most urgent. Higher P = more people, less urgent.</li>
+        <li><span class="dot" style="background:#6e6e6e"></span>0 = surveyed and empty. Not visited.</li>
+        <li><span class="dot" style="background:#fff"></span>? = not surveyed. Not ranked, nothing is known.</li>
+        <li><span class="dot" style="background:#14963c;border-radius:3px"></span>Entry. The route starts and ends here.</li>
+      </ul>
+      <p class="foot" id="foot"></p>
+    </section>
+  </aside>
+</main>
+<noscript><p style="padding:16px">This page needs JavaScript to draw the map.</p></noscript>
+
+<script>
+"use strict";
+const DATA = {"source":{"map":"slam_map.png","simulated":true,"resolution":null},"map":{"w":138,"h":187,"scale":6,"base":"data:image/png;base64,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","overlay":"data:image/png;base64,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"},"entry":{"x":50,"y":6,"region":1},"regions":[{"id":1,"area":0.235,"x":47,"y":64,"color":[230,80,80],"count":3,"last_seen":1796712415.63982},{"id":2,"area":0.198,"x":45,"y":118,"color":[80,140,230],"count":4,"last_seen":1796712416.63982},{"id":3,"area":0.377,"x":111,"y":118,"color":[90,190,110],"count":3,"last_seen":1796712417.63982},{"id":4,"area":0.14,"x":27,"y":121,"color":[240,190,60],"count":1,"last_seen":1796712418.63982},{"id":5,"area":0.049,"x":129,"y":156,"color":[170,100,220],"count":1,"last_seen":1796712419.63982}],"costs":{"0":{"0":0.0,"1":123.43,"2":213.14,"3":330.55,"4":242.45,"5":407.2},"1":{"0":123.43,"1":0.0,"2":91.03,"3":208.46,"4":120.34,"5":285.1},"2":{"0":213.14,"1":91.03,"2":0.0,"3":124.1,"4":32.59,"5":200.75},"3":{"0":330.55,"1":208.46,"2":124.1,"3":0.0,"4":153.48,"5":81.55},"4":{"0":242.45,"1":120.34,"2":32.59,"3":153.48,"4":0.0,"5":230.12},"5":{"0":407.2,"1":285.1,"2":200.75,"3":81.55,"4":230.12,"5":0.0}},"paths":{"0>1":{"pts":[[50,6],[51,7],[52,8],[52,9],[52,10],[52,11],[52,12],[52,13],[52,14],[52,15],[52,16],[52,17],[52,18],[52,19],[52,20],[52,21],[52,22],[52,23],[52,24],[52,25],[52,26],[52,27],[52,28],[52,29],[52,30],[52,31],[52,32],[52,33],[52,34],[52,35],[52,36],[52,37],[52,38],[52,39],[51,40],[51,41],[50,42],[50,43],[50,44],[50,45],[50,46],[50,47],[50,48],[50,49],[50,50],[50,51],[50,52],[50,53],[50,54],[50,55],[50,56],[50,57],[49,58],[49,59],[48,60],[48,61],[48,62],[47,63],[47,64]],"via":[]},"0>2":{"pts":[[50,6],[51,7],[52,8],[52,9],[52,10],[52,11],[52,12],[52,13],[52,14],[52,15],[52,16],[52,17],[52,18],[52,19],[52,20],[52,21],[52,22],[52,23],[52,24],[52,25],[52,26],[52,27],[52,28],[52,29],[52,30],[52,31],[52,32],[52,33],[52,34],[52,35],[52,36],[52,37],[52,38],[52,39],[51,40],[51,41],[50,42],[50,43],[50,44],[50,45],[50,46],[50,47],[50,48],[50,49],[50,50],[50,51],[50,52],[50,53],[50,54],[50,55],[50,56],[50,57],[49,58],[49,59],[49,60],[49,61],[49,62],[49,63],[49,64],[49,65],[49,66],[49,67],[49,68],[49,69],[49,70],[49,71],[49,72],[49,73],[49,74],[49,75],[49,76],[49,77],[49,78],[49,79],[49,80],[49,81],[49,82],[49,83],[49,84],[49,85],[49,86],[49,87],[49,88],[49,89],[49,90],[49,91],[49,92],[49,93],[49,94],[48,95],[48,96],[48,97],[48,98],[47,99],[47,100],[47,101],[47,102],[46,103],[46,104],[46,105],[46,106],[46,107],[46,108],[46,109],[46,110],[46,111],[46,112],[46,113],[46,114],[46,115],[46,116],[46,117],[45,118]],"via":[]},"0>3":{"pts":[[50,6],[51,7],[52,8],[52,9],[52,10],[52,11],[52,12],[52,13],[52,14],[52,15],[52,16],[52,17],[52,18],[52,19],[52,20],[52,21],[52,22],[52,23],[52,24],[52,25],[52,26],[52,27],[52,28],[52,29],[52,30],[52,31],[52,32],[52,33],[52,34],[52,35],[52,36],[52,37],[52,38],[52,39],[51,40],[51,41],[50,42],[50,43],[50,44],[50,45],[50,46],[50,47],[50,48],[50,49],[50,50],[50,51],[50,52],[50,53],[50,54],[50,55],[50,56],[50,57],[49,58],[49,59],[49,60],[49,61],[49,62],[49,63],[49,64],[49,65],[49,66],[49,67],[49,68],[49,69],[49,70],[49,71],[49,72],[49,73],[49,74],[49,75],[49,76],[49,77],[49,78],[49,79],[49,80],[49,81],[49,82],[49,83],[49,84],[49,85],[49,86],[49,87],[49,88],[49,89],[49,90],[49,91],[49,92],[49,93],[49,94],[49,95],[49,96],[49,97],[49,98],[49,99],[49,100],[49,101],[49,102],[49,103],[49,104],[49,105],[49,106],[49,107],[49,108],[49,109],[49,110],[49,111],[49,112],[49,113],[49,114],[50,115],[51,116],[52,117],[53,118],[54,119],[55,120],[56,121],[57,122],[58,122],[59,122],[60,122],[61,122],[62,122],[63,122],[64,122],[65,122],[66,122],[67,122],[68,122],[69,122],[70,122],[71,122],[72,122],[73,122],[74,122],[75,122],[76,122],[77,122],[78,122],[79,122],[80,122],[81,122],[82,122],[83,122],[84,122],[85,122],[86,122],[87,122],[88,122],[89,122],[90,122],[91,122],[92,121],[93,121],[94,121],[95,121],[96,120],[97,120],[98,119],[99,118],[100,118],[101,118],[102,118],[103,118],[104,118],[105,118],[106,118],[107,118],[108,118],[109,118],[110,118],[111,118]],"via":[2]},"0>4":{"pts":[[50,6],[51,7],[52,8],[52,9],[52,10],[52,11],[52,12],[52,13],[52,14],[52,15],[52,16],[52,17],[52,18],[52,19],[52,20],[52,21],[52,22],[52,23],[52,24],[52,25],[52,26],[52,27],[52,28],[52,29],[52,30],[52,31],[52,32],[52,33],[52,34],[52,35],[52,36],[52,37],[52,38],[52,39],[51,40],[51,41],[50,42],[50,43],[50,44],[50,45],[50,46],[50,47],[50,48],[50,49],[50,50],[50,51],[50,52],[50,53],[50,54],[50,55],[50,56],[50,57],[49,58],[49,59],[49,60],[49,61],[49,62],[49,63],[49,64],[49,65],[49,66],[49,67],[49,68],[49,69],[49,70],[49,71],[49,72],[49,73],[49,74],[49,75],[49,76],[49,77],[49,78],[49,79],[49,80],[49,81],[49,82],[49,83],[49,84],[49,85],[49,86],[49,87],[49,88],[49,89],[49,90],[49,91],[49,92],[49,93],[49,94],[48,95],[48,96],[48,97],[48,98],[47,99],[47,100],[47,101],[47,102],[46,103],[46,104],[46,105],[46,106],[46,107],[46,108],[46,109],[46,110],[45,111],[44,112],[43,113],[42,114],[41,115],[40,116],[39,117],[38,118],[37,119],[36,120],[35,121],[34,121],[33,121],[32,121],[31,121],[30,121],[29,121],[28,121],[27,121]],"via":[2]},"0>5":{"pts":[[50,6],[51,7],[52,8],[52,9],[52,10],[52,11],[52,12],[52,13],[52,14],[52,15],[52,16],[52,17],[52,18],[52,19],[52,20],[52,21],[52,22],[52,23],[52,24],[52,25],[52,26],[52,27],[52,28],[52,29],[52,30],[52,31],[52,32],[52,33],[52,34],[52,35],[52,36],[52,37],[52,38],[52,39],[51,40],[51,41],[50,42],[50,43],[50,44],[50,45],[50,46],[50,47],[50,48],[50,49],[50,50],[50,51],[50,52],[50,53],[50,54],[50,55],[50,56],[50,57],[49,58],[49,59],[49,60],[49,61],[49,62],[49,63],[49,64],[49,65],[49,66],[49,67],[49,68],[49,69],[49,70],[49,71],[49,72],[49,73],[49,74],[49,75],[49,76],[49,77],[49,78],[49,79],[49,80],[49,81],[49,82],[49,83],[49,84],[49,85],[49,86],[49,87],[49,88],[49,89],[49,90],[49,91],[49,92],[49,93],[49,94],[49,95],[49,96],[49,97],[49,98],[49,99],[49,100],[49,101],[49,102],[49,103],[49,104],[49,105],[49,106],[49,107],[49,108],[49,109],[49,110],[49,111],[49,112],[49,113],[49,114],[50,115],[51,116],[52,117],[53,118],[54,119],[55,120],[56,121],[57,122],[58,122],[59,122],[60,122],[61,122],[62,122],[63,122],[64,122],[65,122],[66,122],[67,122],[68,122],[69,122],[70,122],[71,122],[72,122],[73,122],[74,122],[75,122],[76,122],[77,122],[78,122],[79,122],[80,122],[81,122],[82,122],[83,122],[84,122],[85,122],[86,122],[87,122],[88,122],[89,122],[90,122],[91,122],[92,121],[93,121],[94,121],[95,121],[96,121],[97,121],[98,121],[99,121],[100,121],[101,121],[102,121],[103,121],[104,121],[105,121],[106,121],[107,121],[108,122],[109,123],[110,124],[111,125],[112,126],[113,127],[114,128],[115,129],[115,130],[116,131],[116,132],[116,133],[116,134],[116,135],[116,136],[116,137],[116,138],[116,139],[116,140],[116,141],[116,142],[116,143],[116,144],[117,145],[118,146],[119,147],[120,148],[121,149],[122,150],[123,151],[124,152],[125,153],[126,154],[127,154],[128,155],[129,156]],"via":[2,3]},"1>0":{"pts":[[47,64],[47,63],[48,62],[48,61],[48,60],[49,59],[49,58],[50,57],[50,56],[50,55],[50,54],[50,53],[50,52],[50,51],[50,50],[50,49],[50,48],[50,47],[50,46],[50,45],[50,44],[50,43],[50,42],[51,41],[51,40],[52,39],[52,38],[52,37],[52,36],[52,35],[52,34],[52,33],[52,32],[52,31],[52,30],[52,29],[52,28],[52,27],[52,26],[52,25],[52,24],[52,23],[52,22],[52,21],[52,20],[52,19],[52,18],[52,17],[52,16],[52,15],[52,14],[52,13],[52,12],[52,11],[52,10],[52,9],[52,8],[51,7],[50,6]],"via":[]},"1>2":{"pts":[[47,64],[47,65],[47,66],[47,67],[47,68],[47,69],[47,70],[47,71],[47,72],[48,73],[48,74],[48,75],[48,76],[48,77],[48,78],[48,79],[48,80],[48,81],[48,82],[48,83],[48,84],[48,85],[48,86],[48,87],[48,88],[48,89],[48,90],[48,91],[48,92],[48,93],[48,94],[48,95],[48,96],[48,97],[48,98],[47,99],[47,100],[47,101],[47,102],[46,103],[46,104],[46,105],[46,106],[46,107],[46,108],[46,109],[46,110],[46,111],[46,112],[46,113],[46,114],[46,115],[46,116],[46,117],[45,118]],"via":[]},"1>3":{"pts":[[47,64],[47,65],[47,66],[47,67],[47,68],[47,69],[47,70],[47,71],[47,72],[48,73],[48,74],[48,75],[48,76],[48,77],[48,78],[48,79],[49,80],[49,81],[49,82],[49,83],[49,84],[49,85],[49,86],[49,87],[49,88],[49,89],[49,90],[49,91],[49,92],[49,93],[49,94],[49,95],[49,96],[49,97],[49,98],[49,99],[49,100],[49,101],[49,102],[49,103],[49,104],[49,105],[49,106],[49,107],[49,108],[49,109],[49,110],[49,111],[49,112],[49,113],[49,114],[50,115],[51,116],[52,117],[53,118],[54,119],[55,120],[56,121],[57,122],[58,122],[59,122],[60,122],[61,122],[62,122],[63,122],[64,122],[65,122],[66,122],[67,122],[68,122],[69,122],[70,122],[71,122],[72,122],[73,122],[74,122],[75,122],[76,122],[77,122],[78,122],[79,122],[80,122],[81,122],[82,122],[83,122],[84,122],[85,122],[86,122],[87,122],[88,122],[89,122],[90,122],[91,122],[92,121],[93,121],[94,121],[95,121],[96,120],[97,120],[98,119],[99,118],[100,118],[101,118],[102,118],[103,118],[104,118],[105,118],[106,118],[107,118],[108,118],[109,118],[110,118],[111,118]],"via":[2]},"1>4":{"pts":[[47,64],[47,65],[47,66],[47,67],[47,68],[47,69],[47,70],[47,71],[47,72],[48,73],[48,74],[48,75],[48,76],[48,77],[48,78],[48,79],[48,80],[48,81],[48,82],[48,83],[48,84],[48,85],[48,86],[48,87],[48,88],[48,89],[48,90],[48,91],[48,92],[48,93],[48,94],[48,95],[48,96],[48,97],[48,98],[47,99],[47,100],[47,101],[47,102],[46,103],[46,104],[46,105],[46,106],[46,107],[46,108],[46,109],[46,110],[45,111],[44,112],[43,113],[42,114],[41,115],[40,116],[39,117],[38,118],[37,119],[36,120],[35,121],[34,121],[33,121],[32,121],[31,121],[30,121],[29,121],[28,121],[27,121]],"via":[2]},"1>5":{"pts":[[47,64],[47,65],[47,66],[47,67],[47,68],[47,69],[47,70],[47,71],[47,72],[48,73],[48,74],[48,75],[48,76],[48,77],[48,78],[48,79],[49,80],[49,81],[49,82],[49,83],[49,84],[49,85],[49,86],[49,87],[49,88],[49,89],[49,90],[49,91],[49,92],[49,93],[49,94],[49,95],[49,96],[49,97],[49,98],[49,99],[49,100],[49,101],[49,102],[49,103],[49,104],[49,105],[49,106],[49,107],[49,108],[49,109],[49,110],[49,111],[49,112],[49,113],[49,114],[50,115],[51,116],[52,117],[53,118],[54,119],[55,120],[56,121],[57,122],[58,122],[59,122],[60,122],[61,122],[62,122],[63,122],[64,122],[65,122],[66,122],[67,122],[68,122],[69,122],[70,122],[71,122],[72,122],[73,122],[74,122],[75,122],[76,122],[77,122],[78,122],[79,122],[80,122],[81,122],[82,122],[83,122],[84,122],[85,122],[86,122],[87,122],[88,122],[89,122],[90,122],[91,122],[92,121],[93,121],[94,121],[95,121],[96,121],[97,121],[98,121],[99,121],[100,121],[101,121],[102,121],[103,121],[104,121],[105,121],[106,121],[107,121],[108,122],[109,123],[110,124],[111,125],[112,126],[113,127],[114,128],[115,129],[115,130],[116,131],[116,132],[116,133],[116,134],[116,135],[116,136],[116,137],[116,138],[116,139],[116,140],[116,141],[116,142],[116,143],[116,144],[117,145],[118,146],[119,147],[120,148],[121,149],[122,150],[123,151],[124,152],[125,153],[126,154],[127,154],[128,155],[129,156]],"via":[2,3]},"2>0":{"pts":[[45,118],[46,117],[46,116],[46,115],[46,114],[46,113],[46,112],[46,111],[46,110],[46,109],[46,108],[46,107],[46,106],[46,105],[46,104],[46,103],[47,102],[47,101],[47,100],[47,99],[48,98],[48,97],[48,96],[48,95],[49,94],[49,93],[49,92],[49,91],[49,90],[49,89],[49,88],[49,87],[49,86],[49,85],[49,84],[49,83],[49,82],[49,81],[49,80],[49,79],[49,78],[49,77],[49,76],[49,75],[49,74],[49,73],[49,72],[49,71],[49,70],[49,69],[49,68],[49,67],[49,66],[49,65],[49,64],[49,63],[49,62],[49,61],[49,60],[49,59],[49,58],[50,57],[50,56],[50,55],[50,54],[50,53],[50,52],[50,51],[50,50],[50,49],[50,48],[50,47],[50,46],[50,45],[50,44],[50,43],[50,42],[51,41],[51,40],[52,39],[52,38],[52,37],[52,36],[52,35],[52,34],[52,33],[52,32],[52,31],[52,30],[52,29],[52,28],[52,27],[52,26],[52,25],[52,24],[52,23],[52,22],[52,21],[52,20],[52,19],[52,18],[52,17],[52,16],[52,15],[52,14],[52,13],[52,12],[52,11],[52,10],[52,9],[52,8],[51,7],[50,6]],"via":[]},"2>1":{"pts":[[45,118],[46,117],[46,116],[46,115],[46,114],[46,113],[46,112],[46,111],[46,110],[46,109],[46,108],[46,107],[46,106],[46,105],[46,104],[46,103],[47,102],[47,101],[47,100],[47,99],[48,98],[48,97],[48,96],[48,95],[48,94],[48,93],[48,92],[48,91],[48,90],[48,89],[48,88],[48,87],[48,86],[48,85],[48,84],[48,83],[48,82],[48,81],[48,80],[48,79],[48,78],[48,77],[48,76],[48,75],[48,74],[48,73],[47,72],[47,71],[47,70],[47,69],[47,68],[47,67],[47,66],[47,65],[47,64]],"via":[]},"2>3":{"pts":[[45,118],[46,118],[47,119],[48,120],[49,120],[50,121],[51,121],[52,122],[53,122],[54,122],[55,122],[56,122],[57,122],[58,122],[59,122],[60,122],[61,122],[62,122],[63,122],[64,122],[65,122],[66,122],[67,122],[68,122],[69,122],[70,122],[71,122],[72,122],[73,122],[74,122],[75,122],[76,122],[77,122],[78,122],[79,122],[80,122],[81,122],[82,122],[83,122],[84,122],[85,122],[86,122],[87,122],[88,122],[89,122],[90,122],[91,122],[92,121],[93,121],[94,121],[95,121],[96,120],[97,120],[98,119],[99,118],[100,118],[101,118],[102,118],[103,118],[104,118],[105,118],[106,118],[107,118],[108,118],[109,118],[110,118],[111,118]],"via":[]},"2>4":{"pts":[[45,118],[44,119],[43,120],[42,120],[41,121],[40,121],[39,121],[38,121],[37,121],[36,121],[35,121],[34,121],[33,121],[32,121],[31,121],[30,121],[29,121],[28,121],[27,121]],"via":[]},"2>5":{"pts":[[45,118],[46,118],[47,119],[48,120],[49,120],[50,121],[51,121],[52,122],[53,122],[54,122],[55,122],[56,122],[57,122],[58,122],[59,122],[60,122],[61,122],[62,122],[63,122],[64,122],[65,122],[66,122],[67,122],[68,122],[69,122],[70,122],[71,122],[72,122],[73,122],[74,122],[75,122],[76,122],[77,122],[78,122],[79,122],[80,122],[81,122],[82,122],[83,122],[84,122],[85,122],[86,122],[87,122],[88,122],[89,122],[90,122],[91,122],[92,121],[93,121],[94,121],[95,121],[96,121],[97,121],[98,121],[99,121],[100,121],[101,121],[102,121],[103,121],[104,121],[105,121],[106,121],[107,121],[108,122],[109,123],[110,124],[111,125],[112,126],[113,127],[114,128],[115,129],[115,130],[116,131],[116,132],[116,133],[116,134],[116,135],[116,136],[116,137],[116,138],[116,139],[116,140],[116,141],[116,142],[116,143],[116,144],[117,145],[118,146],[119,147],[120,148],[121,149],[122,150],[123,151],[124,152],[125,153],[126,154],[127,154],[128,155],[129,156]],"via":[3]},"3>0":{"pts":[[111,118],[110,118],[109,118],[108,118],[107,118],[106,118],[105,118],[104,118],[103,118],[102,118],[101,118],[100,118],[99,118],[98,119],[97,120],[96,120],[95,121],[94,121],[93,121],[92,121],[91,122],[90,122],[89,122],[88,122],[87,122],[86,122],[85,122],[84,122],[83,122],[82,122],[81,122],[80,122],[79,122],[78,122],[77,122],[76,122],[75,122],[74,122],[73,122],[72,122],[71,122],[70,122],[69,122],[68,122],[67,122],[66,122],[65,122],[64,122],[63,122],[62,122],[61,122],[60,122],[59,122],[58,122],[57,122],[56,121],[55,120],[54,119],[53,118],[52,117],[51,116],[50,115],[49,114],[49,113],[49,112],[49,111],[49,110],[49,109],[49,108],[49,107],[49,106],[49,105],[49,104],[49,103],[49,102],[49,101],[49,100],[49,99],[49,98],[49,97],[49,96],[49,95],[49,94],[49,93],[49,92],[49,91],[49,90],[49,89],[49,88],[49,87],[49,86],[49,85],[49,84],[49,83],[49,82],[49,81],[49,80],[49,79],[49,78],[49,77],[49,76],[49,75],[49,74],[49,73],[49,72],[49,71],[49,70],[49,69],[49,68],[49,67],[49,66],[49,65],[49,64],[49,63],[49,62],[49,61],[49,60],[49,59],[49,58],[50,57],[50,56],[50,55],[50,54],[50,53],[50,52],[50,51],[50,50],[50,49],[50,48],[50,47],[50,46],[50,45],[50,44],[50,43],[50,42],[51,41],[51,40],[52,39],[52,38],[52,37],[52,36],[52,35],[52,34],[52,33],[52,32],[52,31],[52,30],[52,29],[52,28],[52,27],[52,26],[52,25],[52,24],[52,23],[52,22],[52,21],[52,20],[52,19],[52,18],[52,17],[52,16],[52,15],[52,14],[52,13],[52,12],[52,11],[52,10],[52,9],[52,8],[51,7],[50,6]],"via":[2]},"3>1":{"pts":[[111,118],[110,118],[109,118],[108,118],[107,118],[106,118],[105,118],[104,118],[103,118],[102,118],[101,118],[100,118],[99,118],[98,119],[97,120],[96,120],[95,121],[94,121],[93,121],[92,121],[91,122],[90,122],[89,122],[88,122],[87,122],[86,122],[85,122],[84,122],[83,122],[82,122],[81,122],[80,122],[79,122],[78,122],[77,122],[76,122],[75,122],[74,122],[73,122],[72,122],[71,122],[70,122],[69,122],[68,122],[67,122],[66,122],[65,122],[64,122],[63,122],[62,122],[61,122],[60,122],[59,122],[58,122],[57,122],[56,121],[55,120],[54,119],[53,118],[52,117],[51,116],[50,115],[49,114],[49,113],[49,112],[49,111],[49,110],[49,109],[49,108],[49,107],[49,106],[49,105],[49,104],[49,103],[49,102],[49,101],[49,100],[49,99],[49,98],[49,97],[49,96],[49,95],[49,94],[49,93],[49,92],[49,91],[49,90],[49,89],[49,88],[49,87],[49,86],[49,85],[49,84],[49,83],[49,82],[49,81],[49,80],[48,79],[48,78],[48,77],[48,76],[48,75],[48,74],[48,73],[47,72],[47,71],[47,70],[47,69],[47,68],[47,67],[47,66],[47,65],[47,64]],"via":[2]},"3>2":{"pts":[[111,118],[110,118],[109,118],[108,118],[107,118],[106,118],[105,118],[104,118],[103,118],[102,118],[101,118],[100,118],[99,118],[98,119],[97,120],[96,120],[95,121],[94,121],[93,121],[92,121],[91,122],[90,122],[89,122],[88,122],[87,122],[86,122],[85,122],[84,122],[83,122],[82,122],[81,122],[80,122],[79,122],[78,122],[77,122],[76,122],[75,122],[74,122],[73,122],[72,122],[71,122],[70,122],[69,122],[68,122],[67,122],[66,122],[65,122],[64,122],[63,122],[62,122],[61,122],[60,122],[59,122],[58,122],[57,122],[56,122],[55,122],[54,122],[53,122],[52,122],[51,121],[50,121],[49,120],[48,120],[47,119],[46,118],[45,118]],"via":[]},"3>4":{"pts":[[111,118],[110,118],[109,118],[108,118],[107,118],[106,118],[105,118],[104,118],[103,118],[102,118],[101,118],[100,118],[99,118],[98,119],[97,120],[96,120],[95,121],[94,121],[93,121],[92,121],[91,122],[90,122],[89,122],[88,122],[87,122],[86,122],[85,122],[84,122],[83,122],[82,122],[81,122],[80,122],[79,122],[78,122],[77,122],[76,122],[75,122],[74,122],[73,122],[72,122],[71,122],[70,122],[69,122],[68,122],[67,122],[66,122],[65,122],[64,122],[63,122],[62,122],[61,122],[60,122],[59,122],[58,122],[57,122],[56,122],[55,122],[54,122],[53,122],[52,122],[51,121],[50,121],[49,121],[48,121],[47,121],[46,121],[45,121],[44,121],[43,121],[42,121],[41,121],[40,121],[39,121],[38,121],[37,121],[36,121],[35,121],[34,121],[33,121],[32,121],[31,121],[30,121],[29,121],[28,121],[27,121]],"via":[2]},"3>5":{"pts":[[111,118],[112,119],[113,120],[114,121],[114,122],[114,123],[115,124],[115,125],[115,126],[115,127],[115,128],[115,129],[115,130],[116,131],[116,132],[116,133],[116,134],[116,135],[116,136],[116,137],[116,138],[116,139],[116,140],[116,141],[116,142],[116,143],[116,144],[117,145],[118,146],[119,147],[120,148],[121,149],[122,150],[123,151],[124,152],[125,153],[126,154],[127,154],[128,155],[129,156]],"via":[]},"4>0":{"pts":[[27,121],[28,121],[29,121],[30,121],[31,121],[32,121],[33,121],[34,121],[35,121],[36,120],[37,119],[38,118],[39,117],[40,116],[41,115],[42,114],[43,113],[44,112],[45,111],[46,110],[46,109],[46,108],[46,107],[46,106],[46,105],[46,104],[46,103],[47,102],[47,101],[47,100],[47,99],[48,98],[48,97],[48,96],[48,95],[49,94],[49,93],[49,92],[49,91],[49,90],[49,89],[49,88],[49,87],[49,86],[49,85],[49,84],[49,83],[49,82],[49,81],[49,80],[49,79],[49,78],[49,77],[49,76],[49,75],[49,74],[49,73],[49,72],[49,71],[49,70],[49,69],[49,68],[49,67],[49,66],[49,65],[49,64],[49,63],[49,62],[49,61],[49,60],[49,59],[49,58],[50,57],[50,56],[50,55],[50,54],[50,53],[50,52],[50,51],[50,50],[50,49],[50,48],[50,47],[50,46],[50,45],[50,44],[50,43],[50,42],[51,41],[51,40],[52,39],[52,38],[52,37],[52,36],[52,35],[52,34],[52,33],[52,32],[52,31],[52,30],[52,29],[52,28],[52,27],[52,26],[52,25],[52,24],[52,23],[52,22],[52,21],[52,20],[52,19],[52,18],[52,17],[52,16],[52,15],[52,14],[52,13],[52,12],[52,11],[52,10],[52,9],[52,8],[51,7],[50,6]],"via":[2]},"4>1":{"pts":[[27,121],[28,121],[29,121],[30,121],[31,121],[32,121],[33,121],[34,121],[35,121],[36,120],[37,119],[38,118],[39,117],[40,116],[41,115],[42,114],[43,113],[44,112],[45,111],[46,110],[46,109],[46,108],[46,107],[46,106],[46,105],[46,104],[46,103],[47,102],[47,101],[47,100],[47,99],[48,98],[48,97],[48,96],[48,95],[48,94],[48,93],[48,92],[48,91],[48,90],[48,89],[48,88],[48,87],[48,86],[48,85],[48,84],[48,83],[48,82],[48,81],[48,80],[48,79],[48,78],[48,77],[48,76],[48,75],[48,74],[48,73],[47,72],[47,71],[47,70],[47,69],[47,68],[47,67],[47,66],[47,65],[47,64]],"via":[2]},"4>2":{"pts":[[27,121],[28,121],[29,121],[30,121],[31,121],[32,121],[33,121],[34,121],[35,121],[36,121],[37,121],[38,121],[39,121],[40,121],[41,121],[42,120],[43,120],[44,119],[45,118]],"via":[]},"4>3":{"pts":[[27,121],[28,121],[29,121],[30,121],[31,121],[32,121],[33,121],[34,121],[35,121],[36,121],[37,121],[38,121],[39,121],[40,121],[41,121],[42,121],[43,121],[44,121],[45,121],[46,121],[47,121],[48,121],[49,121],[50,121],[51,121],[52,122],[53,122],[54,122],[55,122],[56,122],[57,122],[58,122],[59,122],[60,122],[61,122],[62,122],[63,122],[64,122],[65,122],[66,122],[67,122],[68,122],[69,122],[70,122],[71,122],[72,122],[73,122],[74,122],[75,122],[76,122],[77,122],[78,122],[79,122],[80,122],[81,122],[82,122],[83,122],[84,122],[85,122],[86,122],[87,122],[88,122],[89,122],[90,122],[91,122],[92,121],[93,121],[94,121],[95,121],[96,120],[97,120],[98,119],[99,118],[100,118],[101,118],[102,118],[103,118],[104,118],[105,118],[106,118],[107,118],[108,118],[109,118],[110,118],[111,118]],"via":[2]},"4>5":{"pts":[[27,121],[28,121],[29,121],[30,121],[31,121],[32,121],[33,121],[34,121],[35,121],[36,121],[37,121],[38,121],[39,121],[40,121],[41,121],[42,121],[43,121],[44,121],[45,121],[46,121],[47,121],[48,121],[49,121],[50,121],[51,121],[52,122],[53,122],[54,122],[55,122],[56,122],[57,122],[58,122],[59,122],[60,122],[61,122],[62,122],[63,122],[64,122],[65,122],[66,122],[67,122],[68,122],[69,122],[70,122],[71,122],[72,122],[73,122],[74,122],[75,122],[76,122],[77,122],[78,122],[79,122],[80,122],[81,122],[82,122],[83,122],[84,122],[85,122],[86,122],[87,122],[88,122],[89,122],[90,122],[91,122],[92,121],[93,121],[94,121],[95,121],[96,121],[97,121],[98,121],[99,121],[100,121],[101,121],[102,121],[103,121],[104,121],[105,121],[106,121],[107,121],[108,122],[109,123],[110,124],[111,125],[112,126],[113,127],[114,128],[115,129],[115,130],[116,131],[116,132],[116,133],[116,134],[116,135],[116,136],[116,137],[116,138],[116,139],[116,140],[116,141],[116,142],[116,143],[116,144],[117,145],[118,146],[119,147],[120,148],[121,149],[122,150],[123,151],[124,152],[125,153],[126,154],[127,154],[128,155],[129,156]],"via":[2,3]},"5>0":{"pts":[[129,156],[128,155],[127,154],[126,154],[125,153],[124,152],[123,151],[122,150],[121,149],[120,148],[119,147],[118,146],[117,145],[116,144],[116,143],[116,142],[116,141],[116,140],[116,139],[116,138],[116,137],[116,136],[116,135],[116,134],[116,133],[116,132],[116,131],[115,130],[115,129],[114,128],[113,127],[112,126],[111,125],[110,124],[109,123],[108,122],[107,121],[106,121],[105,121],[104,121],[103,121],[102,121],[101,121],[100,121],[99,121],[98,121],[97,121],[96,121],[95,121],[94,121],[93,121],[92,121],[91,122],[90,122],[89,122],[88,122],[87,122],[86,122],[85,122],[84,122],[83,122],[82,122],[81,122],[80,122],[79,122],[78,122],[77,122],[76,122],[75,122],[74,122],[73,122],[72,122],[71,122],[70,122],[69,122],[68,122],[67,122],[66,122],[65,122],[64,122],[63,122],[62,122],[61,122],[60,122],[59,122],[58,122],[57,122],[56,121],[55,120],[54,119],[53,118],[52,117],[51,116],[50,115],[49,114],[49,113],[49,112],[49,111],[49,110],[49,109],[49,108],[49,107],[49,106],[49,105],[49,104],[49,103],[49,102],[49,101],[49,100],[49,99],[49,98],[49,97],[49,96],[49,95],[49,94],[49,93],[49,92],[49,91],[49,90],[49,89],[49,88],[49,87],[49,86],[49,85],[49,84],[49,83],[49,82],[49,81],[49,80],[49,79],[49,78],[49,77],[49,76],[49,75],[49,74],[49,73],[49,72],[49,71],[49,70],[49,69],[49,68],[49,67],[49,66],[49,65],[49,64],[49,63],[49,62],[49,61],[49,60],[49,59],[49,58],[50,57],[50,56],[50,55],[50,54],[50,53],[50,52],[50,51],[50,50],[50,49],[50,48],[50,47],[50,46],[50,45],[50,44],[50,43],[50,42],[51,41],[51,40],[52,39],[52,38],[52,37],[52,36],[52,35],[52,34],[52,33],[52,32],[52,31],[52,30],[52,29],[52,28],[52,27],[52,26],[52,25],[52,24],[52,23],[52,22],[52,21],[52,20],[52,19],[52,18],[52,17],[52,16],[52,15],[52,14],[52,13],[52,12],[52,11],[52,10],[52,9],[52,8],[51,7],[50,6]],"via":[3,2]},"5>1":{"pts":[[129,156],[128,155],[127,154],[126,154],[125,153],[124,152],[123,151],[122,150],[121,149],[120,148],[119,147],[118,146],[117,145],[116,144],[116,143],[116,142],[116,141],[116,140],[116,139],[116,138],[116,137],[116,136],[116,135],[116,134],[116,133],[116,132],[116,131],[115,130],[115,129],[114,128],[113,127],[112,126],[111,125],[110,124],[109,123],[108,122],[107,121],[106,121],[105,121],[104,121],[103,121],[102,121],[101,121],[100,121],[99,121],[98,121],[97,121],[96,121],[95,121],[94,121],[93,121],[92,121],[91,122],[90,122],[89,122],[88,122],[87,122],[86,122],[85,122],[84,122],[83,122],[82,122],[81,122],[80,122],[79,122],[78,122],[77,122],[76,122],[75,122],[74,122],[73,122],[72,122],[71,122],[70,122],[69,122],[68,122],[67,122],[66,122],[65,122],[64,122],[63,122],[62,122],[61,122],[60,122],[59,122],[58,122],[57,122],[56,121],[55,120],[54,119],[53,118],[52,117],[51,116],[50,115],[49,114],[49,113],[49,112],[49,111],[49,110],[49,109],[49,108],[49,107],[49,106],[49,105],[49,104],[49,103],[49,102],[49,101],[49,100],[49,99],[49,98],[49,97],[49,96],[49,95],[49,94],[49,93],[49,92],[49,91],[49,90],[49,89],[49,88],[49,87],[49,86],[49,85],[49,84],[49,83],[49,82],[49,81],[49,80],[48,79],[48,78],[48,77],[48,76],[48,75],[48,74],[48,73],[47,72],[47,71],[47,70],[47,69],[47,68],[47,67],[47,66],[47,65],[47,64]],"via":[3,2]},"5>2":{"pts":[[129,156],[128,155],[127,154],[126,154],[125,153],[124,152],[123,151],[122,150],[121,149],[120,148],[119,147],[118,146],[117,145],[116,144],[116,143],[116,142],[116,141],[116,140],[116,139],[116,138],[116,137],[116,136],[116,135],[116,134],[116,133],[116,132],[116,131],[115,130],[115,129],[114,128],[113,127],[112,126],[111,125],[110,124],[109,123],[108,122],[107,121],[106,121],[105,121],[104,121],[103,121],[102,121],[101,121],[100,121],[99,121],[98,121],[97,121],[96,121],[95,121],[94,121],[93,121],[92,121],[91,122],[90,122],[89,122],[88,122],[87,122],[86,122],[85,122],[84,122],[83,122],[82,122],[81,122],[80,122],[79,122],[78,122],[77,122],[76,122],[75,122],[74,122],[73,122],[72,122],[71,122],[70,122],[69,122],[68,122],[67,122],[66,122],[65,122],[64,122],[63,122],[62,122],[61,122],[60,122],[59,122],[58,122],[57,122],[56,122],[55,122],[54,122],[53,122],[52,122],[51,121],[50,121],[49,120],[48,120],[47,119],[46,118],[45,118]],"via":[3]},"5>3":{"pts":[[129,156],[128,155],[127,154],[126,154],[125,153],[124,152],[123,151],[122,150],[121,149],[120,148],[119,147],[118,146],[117,145],[116,144],[116,143],[116,142],[116,141],[116,140],[116,139],[116,138],[116,137],[116,136],[116,135],[116,134],[116,133],[116,132],[116,131],[115,130],[115,129],[115,128],[115,127],[115,126],[115,125],[115,124],[114,123],[114,122],[114,121],[113,120],[112,119],[111,118]],"via":[]},"5>4":{"pts":[[129,156],[128,155],[127,154],[126,154],[125,153],[124,152],[123,151],[122,150],[121,149],[120,148],[119,147],[118,146],[117,145],[116,144],[116,143],[116,142],[116,141],[116,140],[116,139],[116,138],[116,137],[116,136],[116,135],[116,134],[116,133],[116,132],[116,131],[115,130],[115,129],[114,128],[113,127],[112,126],[111,125],[110,124],[109,123],[108,122],[107,121],[106,121],[105,121],[104,121],[103,121],[102,121],[101,121],[100,121],[99,121],[98,121],[97,121],[96,121],[95,121],[94,121],[93,121],[92,121],[91,122],[90,122],[89,122],[88,122],[87,122],[86,122],[85,122],[84,122],[83,122],[82,122],[81,122],[80,122],[79,122],[78,122],[77,122],[76,122],[75,122],[74,122],[73,122],[72,122],[71,122],[70,122],[69,122],[68,122],[67,122],[66,122],[65,122],[64,122],[63,122],[62,122],[61,122],[60,122],[59,122],[58,122],[57,122],[56,122],[55,122],[54,122],[53,122],[52,122],[51,121],[50,121],[49,121],[48,121],[47,121],[46,121],[45,121],[44,121],[43,121],[42,121],[41,121],[40,121],[39,121],[38,121],[37,121],[36,121],[35,121],[34,121],[33,121],[32,121],[31,121],[30,121],[29,121],[28,121],[27,121]],"via":[3,2]}}};
+
+const URGENT = [215, 40, 40], LEAST = [235, 185, 30];
+const BASE_SPEED = 50;
+const DWELL_MS = 600;
+const ENTRY = 0;
+
+function urgencyColor(rank, total) {
+  const mix = total <= 1 ? 0 : (rank - 1) / (total - 1);
+  return URGENT.map((a, i) => Math.round(a + (LEAST[i] - a) * mix));
+}
+const css = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
+const textOn = (c) => ((0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255 > 0.6 ? "#111" : "#fff");
+const regionById = Object.fromEntries(DATA.regions.map((r) => [r.id, r]));
+const plural = (n) => `${n} ${n === 1 ? "person" : "people"}`;
+
+function polyLen(pts) {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  return total;
+}
+
+function computeOrder(counts) {
+  const remaining = new Set(DATA.regions.filter((r) => counts[r.id] >= 1 && DATA.paths[`${ENTRY}>${r.id}`]).map((r) => r.id));
+  const order = [];
+  let current = ENTRY;
+  while (remaining.size) {
+    let fewest = Infinity;
+    for (const id of remaining) fewest = Math.min(fewest, counts[id]);
+    let best = null, bestCost = Infinity;
+    for (const id of remaining) {
+      const cost = DATA.costs[current][id];
+      if (counts[id] === fewest && cost !== null && cost < bestCost) { best = id; bestCost = cost; }
+    }
+    if (best === null) break;
+    order.push(best);
+    remaining.delete(best);
+    current = best;
+  }
+  return order;
+}
+
+function buildTour(counts) {
+  const order = computeOrder(counts);
+  const stops = order.length ? [ENTRY, ...order, ENTRY] : [ENTRY];
+  const legs = [], cum = [0];
+  for (let i = 1; i < stops.length; i++) {
+    const path = DATA.paths[`${stops[i - 1]}>${stops[i]}`];
+    const leg = { from: stops[i - 1], to: stops[i], pts: path.pts, via: path.via, len: polyLen(path.pts) };
+    legs.push(leg);
+    cum.push(cum[i - 1] + leg.len);
+  }
+  return { order, stops, legs, cum, total: cum[cum.length - 1] };
+}
+
+function legIndexAt(tour, p) {
+  let i = 0;
+  while (i < tour.legs.length - 1 && p > tour.cum[i + 1]) i++;
+  return i;
+}
+
+function positionAt(tour, p) {
+  if (!tour.legs.length) return [DATA.entry.x, DATA.entry.y];
+  const i = legIndexAt(tour, p);
+  let left = Math.max(0, Math.min(p - tour.cum[i], tour.legs[i].len));
+  const pts = tour.legs[i].pts;
+  for (let k = 1; k < pts.length; k++) {
+    const seg = Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+    if (left <= seg || k === pts.length - 1) {
+      const t = seg === 0 ? 0 : Math.min(left / seg, 1);
+      return [pts[k - 1][0] + (pts[k][0] - pts[k - 1][0]) * t, pts[k - 1][1] + (pts[k][1] - pts[k - 1][1]) * t];
+    }
+    left -= seg;
+  }
+  return pts[pts.length - 1];
+}
+
+function formatDistance(px) {
+  const res = DATA.source.resolution;
+  return res ? `${(px * res).toFixed(0)} m` : `${Math.round(px)} px`;
+}
+
+function exportSightings(counts, nowSeconds) {
+  return {
+    note: "x,y are pixels in the map image; exported from the rescue priority page",
+    sightings: DATA.regions.filter((r) => counts[r.id] !== null)
+      .map((r) => ({ x: r.x, y: r.y, count: counts[r.id], seen_at: nowSeconds })),
+  };
+}
+
+if (typeof module !== "undefined") module.exports = { DATA, computeOrder, buildTour, positionAt, exportSightings, urgencyColor };
+
+/* ---------- page ---------- */
+function init() {
+  const $ = (id) => document.getElementById(id);
+  const canvas = $("map"), ctx = canvas.getContext("2d");
+  const storeKey = `rescue-counts:${DATA.source.map}`;
+  const saved = Object.fromEntries(DATA.regions.map((r) => [r.id, r.count]));
+  const state = { counts: { ...saved }, progress: 0, playing: false, speed: 1, showRooms: true, showRoute: true,
+                  hover: null, dwellUntil: 0, lastTs: 0, lastNow: "" };
+  let tour = buildTour(state.counts);
+  let view = { k: 1, dpr: 1 };
+
+  try {
+    const stored = JSON.parse(localStorage.getItem(storeKey) || "null");
+    if (stored && DATA.regions.every((r) => r.id in stored)) state.counts = stored;
+  } catch (e) { /* storage unavailable: counts just start from the saved memory */ }
+  const persist = () => { try { localStorage.setItem(storeKey, JSON.stringify(state.counts)); } catch (e) { /* ignore */ } };
+
+  const baseImg = new Image(), overlayImg = new Image();
+  baseImg.onload = overlayImg.onload = () => draw();
+  baseImg.src = DATA.map.base;
+  overlayImg.src = DATA.map.overlay;
+
+  $("simBadge").hidden = !DATA.source.simulated;
+  $("foot").textContent = `Source: ${DATA.source.map}. Distances are ${DATA.source.resolution ? "in meters" : "in map pixels, since the PNG has no scale"}. ` +
+    "Routes only use cells the robot has already mapped, keep off walls and avoid unexplored edges.";
+
+  const rankOf = () => Object.fromEntries(tour.order.map((id, i) => [id, i + 1]));
+  const colorOf = (id) => urgencyColor(rankOf()[id], tour.order.length);
+
+  /* rooms editor (built once, updated in place) */
+  const values = ["?", 0, 1, 2, 3, 4];
+  const roomsEl = $("rooms");
+  for (const r of DATA.regions) {
+    const li = document.createElement("li");
+    li.className = "room"; li.dataset.id = r.id;
+    li.innerHTML = `<div class="room-head"><span class="swatch" style="background:${css(r.color)}"></span>
+      <strong>r${r.id}</strong><span class="meta">${Math.round(r.area * 100)}% of mapped floor</span><span class="pill"></span></div>
+      <div class="seg" role="radiogroup" aria-label="People in r${r.id}"></div>`;
+    const seg = li.querySelector(".seg");
+    for (const v of values) {
+      const b = document.createElement("button");
+      b.type = "button"; b.setAttribute("role", "radio"); b.dataset.v = v;
+      b.textContent = v; b.title = v === "?" ? "Not surveyed" : plural(v);
+      b.setAttribute("aria-label", v === "?" ? "Not surveyed" : plural(v));
+      seg.appendChild(b);
+    }
+    seg.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setCount(r.id, b.dataset.v === "?" ? null : Number(b.dataset.v)); });
+    seg.addEventListener("keydown", (e) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const cur = state.counts[r.id] === null ? 0 : state.counts[r.id] + 1;
+      const next = (cur + step + values.length) % values.length;
+      setCount(r.id, next === 0 ? null : next - 1);
+      seg.querySelectorAll("button")[next].focus();
+    });
+    li.addEventListener("mouseenter", () => { state.hover = r.id; draw(); });
+    li.addEventListener("mouseleave", () => { state.hover = null; draw(); });
+    roomsEl.appendChild(li);
+  }
+
+  function setCount(id, value) {
+    state.counts[id] = value;
+    persist();
+    recompute();
+  }
+
+  function recompute() {
+    tour = buildTour(state.counts);
+    state.progress = Math.min(state.progress, tour.total);
+    state.playing = state.playing && tour.total > 0;
+    render();
+  }
+
+  function renderRooms() {
+    const ranks = rankOf();
+    for (const li of roomsEl.children) {
+      const id = Number(li.dataset.id), count = state.counts[id];
+      const pill = li.querySelector(".pill");
+      if (ranks[id]) {
+        const c = colorOf(id);
+        pill.textContent = `P${ranks[id]}`; pill.className = "pill"; pill.style.background = css(c); pill.style.color = textOn(c);
+      } else {
+        pill.className = "pill muted"; pill.style.background = ""; pill.style.color = "";
+        pill.textContent = count === null ? "not surveyed" : count === 0 ? "clear" : "unreachable";
+      }
+      li.classList.toggle("hot", state.hover === id);
+      li.querySelectorAll("button").forEach((b) => {
+        const on = (b.dataset.v === "?" ? null : Number(b.dataset.v)) === count;
+        b.setAttribute("aria-checked", on); b.tabIndex = on ? 0 : -1;
+      });
+    }
+  }
+
+  function renderOrder() {
+    const list = $("order");
+    list.innerHTML = "";
+    $("total").textContent = tour.total ? `total ${formatDistance(tour.total)}` : "";
+    if (!tour.legs.length) {
+      list.innerHTML = '<li class="empty">No room has a remembered count of 1 or more, so there is nothing to prioritise yet.</li>';
+      return;
+    }
+    const cur = state.progress > 0 ? legIndexAt(tour, state.progress) : -1;
+    tour.legs.forEach((leg, i) => {
+      const isReturn = leg.to === ENTRY;
+      const c = isReturn ? null : colorOf(leg.to);
+      const li = document.createElement("li");
+      const done = state.progress >= tour.cum[i + 1] - 0.01;
+      li.innerHTML = `<button type="button" class="step${i === cur && !done ? " current" : ""}${done ? " done" : ""}" data-i="${i}">
+        <span class="rank" ${c ? `style="background:${css(c)};color:${textOn(c)}"` : 'style="background:#14963c;color:#fff"'}>${isReturn ? "Entry" : "P" + (i + 1)}</span>
+        <span class="what">${isReturn ? "Return to entry" : `r${leg.to} &middot; ${plural(state.counts[leg.to])}`}</span>
+        <span class="dist">${formatDistance(leg.len)}</span>
+        <span class="via">${leg.via.length ? "passes through " + leg.via.map((v) => "r" + v).join(", ") : "direct"}</span></button>`;
+      list.appendChild(li);
+    });
+  }
+
+  function nowText() {
+    if (!tour.legs.length) return "Nothing to prioritise yet: set a room to 1 or more people.";
+    if (state.progress <= 0) return "Ready at the entry. Press Play to follow the route.";
+    if (state.progress >= tour.total - 0.01) return "Route complete. Back at the entry.";
+    const i = legIndexAt(tour, state.progress), leg = tour.legs[i];
+    const label = leg.to === ENTRY ? "the entry" : `r${leg.to} (P${i + 1}, ${plural(state.counts[leg.to])})`;
+    if (state.progress >= tour.cum[i + 1] - 0.01) return `Arrived at ${label}.`;
+    return `Heading to ${label}${leg.via.length ? " via " + leg.via.map((v) => "r" + v).join(", ") : ""}.`;
+  }
+
+  function renderNow() {
+    const text = nowText();
+    if (text !== state.lastNow) { state.lastNow = text; $("now").textContent = text; renderOrder(); }
+    $("scrub").value = tour.total ? Math.round((state.progress / tour.total) * 1000) : 0;
+    $("play").textContent = state.playing ? "Pause" : state.progress >= tour.total && tour.total ? "Replay" : "Play route";
+    $("play").disabled = !tour.total; $("restart").disabled = !tour.total; $("scrub").disabled = !tour.total;
+  }
+
+  function render() {
+    renderRooms();
+    state.lastNow = "";
+    renderNow();
+    const summary = tour.order.map((id, i) => `P${i + 1} r${id} with ${plural(state.counts[id])}`).join(", ");
+    canvas.setAttribute("aria-label", `Map of ${DATA.regions.length} regions. ` + (summary ? `Visit order: ${summary}.` : "No rooms to prioritise."));
+    draw();
+  }
+
+  /* drawing */
+  function layout() {
+    const dpr = window.devicePixelRatio || 1;
+    const wrap = canvas.parentElement;
+    const availW = Math.max(240, wrap.clientWidth - 20);
+    const aspect = DATA.map.h / DATA.map.w;
+    const availH = Math.max(420, window.innerHeight - 260);
+    const cssH = Math.min(availW * aspect, availH);
+    const cssW = cssH / aspect;
+    canvas.style.width = cssW + "px"; canvas.style.height = cssH + "px";
+    canvas.width = Math.round(cssW * dpr); canvas.height = Math.round(cssH * dpr);
+    view = { k: canvas.width / DATA.map.w, dpr };
+  }
+  const px = (x, y) => [(x + 0.5) * view.k, (y + 0.5) * view.k];
+
+  function strokePath(pts, width, color, alpha) {
+    if (pts.length < 2) return;
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => { const [cx, cy] = px(x, y); i ? ctx.lineTo(cx, cy) : ctx.moveTo(cx, cy); });
+    ctx.globalAlpha = alpha; ctx.lineWidth = width; ctx.strokeStyle = color; ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.stroke(); ctx.globalAlpha = 1;
+  }
+
+  function partialLegPoints(i, p) {
+    const leg = tour.legs[i], upTo = p - tour.cum[i];
+    if (upTo >= leg.len) return leg.pts;
+    const out = [leg.pts[0]];
+    let walked = 0;
+    for (let k = 1; k < leg.pts.length; k++) {
+      const seg = Math.hypot(leg.pts[k][0] - leg.pts[k - 1][0], leg.pts[k][1] - leg.pts[k - 1][1]);
+      if (walked + seg >= upTo) { const t = seg ? (upTo - walked) / seg : 0;
+        out.push([leg.pts[k - 1][0] + (leg.pts[k][0] - leg.pts[k - 1][0]) * t, leg.pts[k - 1][1] + (leg.pts[k][1] - leg.pts[k - 1][1]) * t]); break; }
+      walked += seg; out.push(leg.pts[k]);
+    }
+    return out;
+  }
+
+  function markers() {
+    const ranks = rankOf(), d = view.dpr, out = [];
+    for (const r of DATA.regions) {
+      const c = state.counts[r.id], [x, y] = px(r.x, r.y);
+      let fill, symbol, ink, caption;
+      if (ranks[r.id]) { fill = colorOf(r.id); symbol = "P" + ranks[r.id]; ink = textOn(fill); caption = `r${r.id} · ${plural(c)}`; fill = css(fill); }
+      else if (c === 0) { fill = "#6e6e6e"; symbol = "0"; ink = "#fff"; caption = `r${r.id} · clear`; }
+      else if (c === null) { fill = "#ffffff"; symbol = "?"; ink = "#111"; caption = `r${r.id} · not surveyed`; }
+      else { fill = "#6e6e6e"; symbol = "!"; ink = "#fff"; caption = `r${r.id} · unreachable`; }
+      out.push({ id: r.id, x, y, fill, symbol, ink, caption, rank: ranks[r.id], r: 16 * d });
+    }
+    return out;
+  }
+
+  function draw() {
+    if (!view.k || !canvas.width) return;
+    const d = view.dpr;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = false;
+    if (baseImg.complete && baseImg.naturalWidth) ctx.drawImage(baseImg, 0, 0, canvas.width, canvas.height);
+    if (state.showRooms && overlayImg.complete && overlayImg.naturalWidth) ctx.drawImage(overlayImg, 0, 0, canvas.width, canvas.height);
+
+    if (state.showRoute && tour.legs.length) {
+      tour.legs.forEach((leg) => strokePath(leg.pts, 6 * d, "#ffffff", 0.9));
+      tour.legs.forEach((leg) => strokePath(leg.pts, 3 * d, "#1b57d6", 0.35));
+      tour.legs.forEach((leg, i) => { if (state.progress > tour.cum[i]) {
+        const pts = partialLegPoints(i, state.progress);
+        strokePath(pts, 6 * d, "#ffffff", 1); strokePath(pts, 3.5 * d, "#1b57d6", 1); } });
+    }
+
+    const ms = markers();
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const m of ms) {
+      const visited = m.rank && state.progress >= tour.cum[m.rank] - 0.01 && state.progress > 0;
+      const hot = state.hover === m.id;
+      ctx.beginPath(); ctx.arc(m.x, m.y, m.r + (hot ? 3 * d : 0), 0, Math.PI * 2);
+      ctx.fillStyle = m.fill; ctx.fill();
+      ctx.lineWidth = (visited || hot ? 4 : 2) * d; ctx.strokeStyle = hot ? "#1b57d6" : visited ? "#14963c" : "#111"; ctx.stroke();
+      ctx.font = `700 ${13 * d}px system-ui, sans-serif`; ctx.fillStyle = m.ink; ctx.fillText(m.symbol, m.x, m.y + d * 0.5);
+      ctx.font = `600 ${12 * d}px system-ui, sans-serif`; ctx.lineWidth = 4 * d; ctx.strokeStyle = "#fff"; ctx.fillStyle = "#111";
+      const half = ctx.measureText(m.caption).width / 2 + 4 * d;
+      const lx = Math.max(half, Math.min(canvas.width - half, m.x));
+      ctx.strokeText(m.caption, lx, m.y + m.r + 12 * d); ctx.fillText(m.caption, lx, m.y + m.r + 12 * d);
+    }
+
+    const [ex, ey] = px(DATA.entry.x, DATA.entry.y), s = 11 * d;
+    ctx.fillStyle = "#14963c"; ctx.fillRect(ex - s, ey - s, 2 * s, 2 * s);
+    ctx.lineWidth = 2 * d; ctx.strokeStyle = "#fff"; ctx.strokeRect(ex - s, ey - s, 2 * s, 2 * s);
+    ctx.textAlign = "left"; ctx.font = `700 ${12 * d}px system-ui, sans-serif`; ctx.lineWidth = 4 * d; ctx.strokeStyle = "#fff"; ctx.fillStyle = "#0e6b2b";
+    ctx.strokeText("ENTRY", ex + s + 5 * d, ey); ctx.fillText("ENTRY", ex + s + 5 * d, ey);
+
+    if (tour.total) {
+      const [qx, qy] = px(...positionAt(tour, state.progress));
+      ctx.beginPath(); ctx.arc(qx, qy, 21 * d, 0, Math.PI * 2); ctx.lineWidth = 4 * d; ctx.strokeStyle = "#d72828"; ctx.stroke();
+      ctx.beginPath(); ctx.arc(qx, qy, 4 * d, 0, Math.PI * 2); ctx.fillStyle = "#d72828"; ctx.fill();
+    }
+  }
+
+  /* playback */
+  function frame(ts) {
+    if (!state.playing) return;
+    const dt = state.lastTs ? Math.min(ts - state.lastTs, 100) : 0;
+    state.lastTs = ts;
+    if (ts >= state.dwellUntil) {
+      const before = state.progress;
+      state.progress = Math.min(tour.total, state.progress + (BASE_SPEED * state.speed * dt) / 1000);
+      for (let i = 1; i < tour.cum.length; i++) {
+        if (before < tour.cum[i] - 0.01 && state.progress >= tour.cum[i]) { state.progress = tour.cum[i]; state.dwellUntil = ts + DWELL_MS / state.speed; break; }
+      }
+      if (state.progress >= tour.total) state.playing = false;
+    }
+    renderNow(); draw();
+    if (state.playing) requestAnimationFrame(frame);
+  }
+  function setPlaying(on) {
+    if (on && state.progress >= tour.total - 0.01) state.progress = 0;
+    state.playing = on && tour.total > 0; state.lastTs = 0; state.dwellUntil = 0;
+    renderNow(); draw();
+    if (state.playing) requestAnimationFrame(frame);
+  }
+
+  $("play").addEventListener("click", () => setPlaying(!state.playing));
+  $("restart").addEventListener("click", () => { state.progress = 0; setPlaying(false); });
+  $("scrub").addEventListener("input", (e) => { state.playing = false; state.progress = (Number(e.target.value) / 1000) * tour.total; renderNow(); draw(); });
+  $("speed").addEventListener("change", (e) => { state.speed = Number(e.target.value); });
+  $("showRooms").addEventListener("change", (e) => { state.showRooms = e.target.checked; draw(); });
+  $("showRoute").addEventListener("change", (e) => { state.showRoute = e.target.checked; draw(); });
+  $("order").addEventListener("click", (e) => {
+    const b = e.target.closest(".step"); if (!b) return;
+    state.playing = false; state.progress = tour.cum[Number(b.dataset.i) + 1]; renderNow(); draw();
+  });
+  $("reset").addEventListener("click", () => { state.counts = { ...saved }; persist(); recompute(); });
+  $("exportBtn").addEventListener("click", async () => {
+    const text = JSON.stringify(exportSightings(state.counts, Date.now() / 1000), null, 2);
+    const btn = $("exportBtn"), label = btn.textContent;
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { /* fall through to download */ }
+    if (!ok) {
+      try {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([text], { type: "application/json" })); a.download = "people_memory.json"; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000); ok = true;
+      } catch (e) { /* ignore */ }
+    }
+    btn.textContent = ok ? "Copied" : "Copy failed";
+    setTimeout(() => { btn.textContent = label; }, 1500);
+  });
+
+  function hit(e) {
+    const rect = canvas.getBoundingClientRect(), s = canvas.width / rect.width;
+    const x = (e.clientX - rect.left) * s, y = (e.clientY - rect.top) * s;
+    return markers().find((m) => Math.hypot(m.x - x, m.y - y) <= m.r + 6 * view.dpr);
+  }
+  canvas.addEventListener("mousemove", (e) => {
+    const m = hit(e), id = m ? m.id : null;
+    canvas.style.cursor = m ? "pointer" : "default";
+    if (id !== state.hover) { state.hover = id; renderRooms(); draw(); }
+  });
+  canvas.addEventListener("mouseleave", () => { state.hover = null; renderRooms(); draw(); });
+  canvas.addEventListener("click", (e) => {
+    const m = hit(e); if (!m) return;
+    const li = roomsEl.querySelector(`[data-id="${m.id}"]`);
+    li.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    li.querySelector('button[aria-checked="true"]').focus();
+  });
+  window.addEventListener("resize", () => { layout(); draw(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.code === "Space" && !e.target.closest("button, input, select, textarea")) { e.preventDefault(); setPlaying(!state.playing); }
+  });
+
+  const hash = /#t=([0-9.]+)/.exec(location.hash);
+  layout();
+  if (hash) state.progress = Math.min(1, Number(hash[1])) * tour.total;
+  render();
+}
+
+if (typeof document !== "undefined") init();
+</script>
+</body>
+</html>

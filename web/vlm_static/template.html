@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rescue Priority Map</title>
+<meta name="claude:search" content="Interactive rescue-priority map built from a robot SLAM occupancy grid. Rooms are colored regions; the page ranks them by remembered people count (fewest first = most urgent) and animates a safe route from the entry through every ranked room and back. Edit per-room counts to re-rank live. Also known as a search-and-rescue route planner or floor-plan triage map.">
+<style>
+:root {
+  --bg: #f4f5f8; --surface: #ffffff; --surface-2: #eceff5; --text: #141821; --muted: #566074;
+  --border: #d6dbe5; --accent: #1b57d6; --accent-text: #ffffff; --ok: #12853a; --danger: #cf2424;
+  --shadow: 0 1px 2px rgba(15, 23, 42, .06), 0 6px 20px rgba(15, 23, 42, .06);
+  --radius: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e1117; --surface: #161b24; --surface-2: #1f2633; --text: #e9ecf3; --muted: #9ba5b8;
+    --border: #2a3346; --accent: #7aa5ff; --accent-text: #0b1020; --ok: #4cc77a; --danger: #ff6b6b;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 6px 20px rgba(0, 0, 0, .35);
+  }
+}
+* { box-sizing: border-box; }
+html { color-scheme: light dark; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+h1, h2, p, ul, ol { margin: 0; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.top {
+  display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between;
+  padding: 16px max(16px, calc((100vw - 1280px) / 2)); border-bottom: 1px solid var(--border); background: var(--surface);
+}
+.top h1 { font-size: 1.25rem; letter-spacing: -.01em; }
+.top p { color: var(--muted); font-size: .9rem; }
+.top-actions { display: flex; align-items: center; gap: 10px; }
+.badge {
+  padding: 4px 10px; border-radius: 999px; font-size: .8rem; font-weight: 600;
+  background: color-mix(in srgb, var(--danger) 14%, var(--surface)); color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--surface));
+}
+.btn {
+  min-height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface); font-weight: 600;
+}
+.btn:hover { background: var(--surface-2); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.btn.primary:hover { filter: brightness(1.08); }
+.link { background: none; border: 0; color: var(--accent); padding: 6px 0; font-weight: 600; text-align: left; }
+.link:hover { text-decoration: underline; }
+
+.layout {
+  display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 20px; align-items: start;
+  max-width: 1280px; margin: 0 auto; padding: 20px 16px 40px;
+}
+.stage, .panel section {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.stage { padding: 16px; }
+.canvas-wrap { display: flex; justify-content: center; background: var(--surface-2); border-radius: 10px; padding: 10px; }
+canvas { display: block; max-width: 100%; border-radius: 6px; touch-action: manipulation; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-top: 14px; }
+.controls input[type=range] { flex: 1 1 180px; min-width: 140px; accent-color: var(--accent); height: 28px; }
+.controls label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: .9rem; }
+.controls select { min-height: 36px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 0 8px; }
+.controls input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+.now { margin-top: 12px; min-height: 2.9em; color: var(--text); }
+
+.panel { display: grid; gap: 16px; }
+.panel section { padding: 16px; }
+.panel h2 { font-size: 1rem; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 12px; }
+.panel h2 small { color: var(--muted); font-weight: 400; font-size: .8rem; }
+
+.rooms { list-style: none; padding: 0; display: grid; gap: 10px; }
+.room { padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.room.hot { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+.room-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.swatch { width: 14px; height: 14px; border-radius: 4px; border: 1px solid rgba(0, 0, 0, .25); flex: none; }
+.room-head strong { font-size: .95rem; }
+.room-head .meta { color: var(--muted); font-size: .8rem; margin-right: auto; }
+.pill { padding: 2px 9px; border-radius: 999px; font-size: .78rem; font-weight: 700; white-space: nowrap; }
+.pill.muted { background: var(--surface-2); color: var(--muted); }
+.seg { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+.seg button {
+  min-height: 40px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); font-weight: 600;
+}
+.seg button[aria-checked=true] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.seg button:hover:not([aria-checked=true]) { background: color-mix(in srgb, var(--accent) 12%, var(--surface-2)); }
+
+.order { list-style: none; padding: 0; display: grid; gap: 6px; }
+.order li { display: block; }
+.step {
+  width: 100%; display: grid; grid-template-columns: 44px 1fr auto; gap: 4px 10px; align-items: center; text-align: left;
+  padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+}
+.step:hover { background: var(--surface-2); }
+.step.current { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.step.done .rank::after { content: " ✓"; }
+.step .rank { grid-row: span 2; justify-self: center; min-width: 40px; text-align: center; padding: 6px 0; border-radius: 8px; font-weight: 700; font-size: .85rem; }
+.step .what { font-weight: 600; }
+.step .dist { color: var(--muted); font-size: .82rem; white-space: nowrap; }
+.step .via { grid-column: 2 / 4; color: var(--muted); font-size: .82rem; }
+.empty { color: var(--muted); }
+
+.legend ul { list-style: none; padding: 0; display: grid; gap: 8px; color: var(--muted); font-size: .88rem; }
+.legend li { display: flex; align-items: center; gap: 10px; }
+.legend .dot { width: 18px; height: 18px; border-radius: 50%; flex: none; border: 1px solid rgba(0,0,0,.3); }
+.legend .ramp { width: 60px; height: 14px; border-radius: 7px; flex: none; background: linear-gradient(90deg, rgb(215,40,40), rgb(235,185,30)); }
+.foot { color: var(--muted); font-size: .82rem; margin-top: 10px; }
+
+@media (max-width: 920px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .seg button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>Rescue priority map</h1>
+    <p>Fewest people first &middot; routed through mapped space only</p>
+  </div>
+  <div class="top-actions">
+    <span class="badge" id="simBadge" hidden>Simulated data</span>
+    <button class="btn" id="exportBtn" type="button">Copy memory JSON</button>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="stage" aria-label="Map and route">
+    <div class="canvas-wrap"><canvas id="map" role="img" aria-label="Map"></canvas></div>
+    <div class="controls">
+      <button class="btn primary" id="play" type="button">Play route</button>
+      <button class="btn" id="restart" type="button">Restart</button>
+      <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Route progress">
+      <label>Speed
+        <select id="speed" aria-label="Playback speed">
+          <option value="0.5">0.5&times;</option><option value="1" selected>1&times;</option>
+          <option value="2">2&times;</option><option value="4">4&times;</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="showRooms" checked> Rooms</label>
+      <label><input type="checkbox" id="showRoute" checked> Route</label>
+    </div>
+    <p class="now" id="now" aria-live="polite"></p>
+  </section>
+
+  <aside class="panel">
+    <section aria-labelledby="roomsTitle">
+      <h2 id="roomsTitle">People remembered <small>set what the robot has seen</small></h2>
+      <ul class="rooms" id="rooms"></ul>
+      <button class="link" id="reset" type="button">Reset to saved memory</button>
+    </section>
+    <section aria-labelledby="orderTitle">
+      <h2 id="orderTitle">Visit order <small id="total"></small></h2>
+      <ol class="order" id="order"></ol>
+    </section>
+    <section class="legend" aria-labelledby="legendTitle">
+      <h2 id="legendTitle">How to read this</h2>
+      <ul>
+        <li><span class="ramp"></span>P1 (red) = fewest people, most urgent. Higher P = more people, less urgent.</li>
+        <li><span class="dot" style="background:#6e6e6e"></span>0 = surveyed and empty. Not visited.</li>
+        <li><span class="dot" style="background:#fff"></span>? = not surveyed. Not ranked, nothing is known.</li>
+        <li><span class="dot" style="background:#14963c;border-radius:3px"></span>Entry. The route starts and ends here.</li>
+      </ul>
+      <p class="foot" id="foot"></p>
+    </section>
+  </aside>
+</main>
+<noscript><p style="padding:16px">This page needs JavaScript to draw the map.</p></noscript>
+
+<script>
+"use strict";
+const DATA = __DATA__;
+
+const URGENT = [215, 40, 40], LEAST = [235, 185, 30];
+const BASE_SPEED = 50;
+const DWELL_MS = 600;
+const ENTRY = 0;
+
+function urgencyColor(rank, total) {
+  const mix = total <= 1 ? 0 : (rank - 1) / (total - 1);
+  return URGENT.map((a, i) => Math.round(a + (LEAST[i] - a) * mix));
+}
+const css = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
+const textOn = (c) => ((0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255 > 0.6 ? "#111" : "#fff");
+const regionById = Object.fromEntries(DATA.regions.map((r) => [r.id, r]));
+const plural = (n) => `${n} ${n === 1 ? "person" : "people"}`;
+
+function polyLen(pts) {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  return total;
+}
+
+function computeOrder(counts) {
+  const remaining = new Set(DATA.regions.filter((r) => counts[r.id] >= 1 && DATA.paths[`${ENTRY}>${r.id}`]).map((r) => r.id));
+  const order = [];
+  let current = ENTRY;
+  while (remaining.size) {
+    let fewest = Infinity;
+    for (const id of remaining) fewest = Math.min(fewest, counts[id]);
+    let best = null, bestCost = Infinity;
+    for (const id of remaining) {
+      const cost = DATA.costs[current][id];
+      if (counts[id] === fewest && cost !== null && cost < bestCost) { best = id; bestCost = cost; }
+    }
+    if (best === null) break;
+    order.push(best);
+    remaining.delete(best);
+    current = best;
+  }
+  return order;
+}
+
+function buildTour(counts) {
+  const order = computeOrder(counts);
+  const stops = order.length ? [ENTRY, ...order, ENTRY] : [ENTRY];
+  const legs = [], cum = [0];
+  for (let i = 1; i < stops.length; i++) {
+    const path = DATA.paths[`${stops[i - 1]}>${stops[i]}`];
+    const leg = { from: stops[i - 1], to: stops[i], pts: path.pts, via: path.via, len: polyLen(path.pts) };
+    legs.push(leg);
+    cum.push(cum[i - 1] + leg.len);
+  }
+  return { order, stops, legs, cum, total: cum[cum.length - 1] };
+}
+
+function legIndexAt(tour, p) {
+  let i = 0;
+  while (i < tour.legs.length - 1 && p > tour.cum[i + 1]) i++;
+  return i;
+}
+
+function positionAt(tour, p) {
+  if (!tour.legs.length) return [DATA.entry.x, DATA.entry.y];
+  const i = legIndexAt(tour, p);
+  let left = Math.max(0, Math.min(p - tour.cum[i], tour.legs[i].len));
+  const pts = tour.legs[i].pts;
+  for (let k = 1; k < pts.length; k++) {
+    const seg = Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+    if (left <= seg || k === pts.length - 1) {
+      const t = seg === 0 ? 0 : Math.min(left / seg, 1);
+      return [pts[k - 1][0] + (pts[k][0] - pts[k - 1][0]) * t, pts[k - 1][1] + (pts[k][1] - pts[k - 1][1]) * t];
+    }
+    left -= seg;
+  }
+  return pts[pts.length - 1];
+}
+
+function formatDistance(px) {
+  const res = DATA.source.resolution;
+  return res ? `${(px * res).toFixed(0)} m` : `${Math.round(px)} px`;
+}
+
+function exportSightings(counts, nowSeconds) {
+  return {
+    note: "x,y are pixels in the map image; exported from the rescue priority page",
+    sightings: DATA.regions.filter((r) => counts[r.id] !== null)
+      .map((r) => ({ x: r.x, y: r.y, count: counts[r.id], seen_at: nowSeconds })),
+  };
+}
+
+if (typeof module !== "undefined") module.exports = { DATA, computeOrder, buildTour, positionAt, exportSightings, urgencyColor };
+
+/* ---------- page ---------- */
+function init() {
+  const $ = (id) => document.getElementById(id);
+  const canvas = $("map"), ctx = canvas.getContext("2d");
+  const storeKey = `rescue-counts:${DATA.source.map}`;
+  const saved = Object.fromEntries(DATA.regions.map((r) => [r.id, r.count]));
+  const state = { counts: { ...saved }, progress: 0, playing: false, speed: 1, showRooms: true, showRoute: true,
+                  hover: null, dwellUntil: 0, lastTs: 0, lastNow: "" };
+  let tour = buildTour(state.counts);
+  let view = { k: 1, dpr: 1 };
+
+  try {
+    const stored = JSON.parse(localStorage.getItem(storeKey) || "null");
+    if (stored && DATA.regions.every((r) => r.id in stored)) state.counts = stored;
+  } catch (e) { /* storage unavailable: counts just start from the saved memory */ }
+  const persist = () => { try { localStorage.setItem(storeKey, JSON.stringify(state.counts)); } catch (e) { /* ignore */ } };
+
+  const baseImg = new Image(), overlayImg = new Image();
+  baseImg.onload = overlayImg.onload = () => draw();
+  baseImg.src = DATA.map.base;
+  overlayImg.src = DATA.map.overlay;
+
+  $("simBadge").hidden = !DATA.source.simulated;
+  $("foot").textContent = `Source: ${DATA.source.map}. Distances are ${DATA.source.resolution ? "in meters" : "in map pixels, since the PNG has no scale"}. ` +
+    "Routes only use cells the robot has already mapped, keep off walls and avoid unexplored edges.";
+
+  const rankOf = () => Object.fromEntries(tour.order.map((id, i) => [id, i + 1]));
+  const colorOf = (id) => urgencyColor(rankOf()[id], tour.order.length);
+
+  /* rooms editor (built once, updated in place) */
+  const values = ["?", 0, 1, 2, 3, 4];
+  const roomsEl = $("rooms");
+  for (const r of DATA.regions) {
+    const li = document.createElement("li");
+    li.className = "room"; li.dataset.id = r.id;
+    li.innerHTML = `<div class="room-head"><span class="swatch" style="background:${css(r.color)}"></span>
+      <strong>r${r.id}</strong><span class="meta">${Math.round(r.area * 100)}% of mapped floor</span><span class="pill"></span></div>
+      <div class="seg" role="radiogroup" aria-label="People in r${r.id}"></div>`;
+    const seg = li.querySelector(".seg");
+    for (const v of values) {
+      const b = document.createElement("button");
+      b.type = "button"; b.setAttribute("role", "radio"); b.dataset.v = v;
+      b.textContent = v; b.title = v === "?" ? "Not surveyed" : plural(v);
+      b.setAttribute("aria-label", v === "?" ? "Not surveyed" : plural(v));
+      seg.appendChild(b);
+    }
+    seg.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setCount(r.id, b.dataset.v === "?" ? null : Number(b.dataset.v)); });
+    seg.addEventListener("keydown", (e) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const cur = state.counts[r.id] === null ? 0 : state.counts[r.id] + 1;
+      const next = (cur + step + values.length) % values.length;
+      setCount(r.id, next === 0 ? null : next - 1);
+      seg.querySelectorAll("button")[next].focus();
+    });
+    li.addEventListener("mouseenter", () => { state.hover = r.id; draw(); });
+    li.addEventListener("mouseleave", () => { state.hover = null; draw(); });
+    roomsEl.appendChild(li);
+  }
+
+  function setCount(id, value) {
+    state.counts[id] = value;
+    persist();
+    recompute();
+  }
+
+  function recompute() {
+    tour = buildTour(state.counts);
+    state.progress = Math.min(state.progress, tour.total);
+    state.playing = state.playing && tour.total > 0;
+    render();
+  }
+
+  function renderRooms() {
+    const ranks = rankOf();
+    for (const li of roomsEl.children) {
+      const id = Number(li.dataset.id), count = state.counts[id];
+      const pill = li.querySelector(".pill");
+      if (ranks[id]) {
+        const c = colorOf(id);
+        pill.textContent = `P${ranks[id]}`; pill.className = "pill"; pill.style.background = css(c); pill.style.color = textOn(c);
+      } else {
+        pill.className = "pill muted"; pill.style.background = ""; pill.style.color = "";
+        pill.textContent = count === null ? "not surveyed" : count === 0 ? "clear" : "unreachable";
+      }
+      li.classList.toggle("hot", state.hover === id);
+      li.querySelectorAll("button").forEach((b) => {
+        const on = (b.dataset.v === "?" ? null : Number(b.dataset.v)) === count;
+        b.setAttribute("aria-checked", on); b.tabIndex = on ? 0 : -1;
+      });
+    }
+  }
+
+  function renderOrder() {
+    const list = $("order");
+    list.innerHTML = "";
+    $("total").textContent = tour.total ? `total ${formatDistance(tour.total)}` : "";
+    if (!tour.legs.length) {
+      list.innerHTML = '<li class="empty">No room has a remembered count of 1 or more, so there is nothing to prioritise yet.</li>';
+      return;
+    }
+    const cur = state.progress > 0 ? legIndexAt(tour, state.progress) : -1;
+    tour.legs.forEach((leg, i) => {
+      const isReturn = leg.to === ENTRY;
+      const c = isReturn ? null : colorOf(leg.to);
+      const li = document.createElement("li");
+      const done = state.progress >= tour.cum[i + 1] - 0.01;
+      li.innerHTML = `<button type="button" class="step${i === cur && !done ? " current" : ""}${done ? " done" : ""}" data-i="${i}">
+        <span class="rank" ${c ? `style="background:${css(c)};color:${textOn(c)}"` : 'style="background:#14963c;color:#fff"'}>${isReturn ? "Entry" : "P" + (i + 1)}</span>
+        <span class="what">${isReturn ? "Return to entry" : `r${leg.to} &middot; ${plural(state.counts[leg.to])}`}</span>
+        <span class="dist">${formatDistance(leg.len)}</span>
+        <span class="via">${leg.via.length ? "passes through " + leg.via.map((v) => "r" + v).join(", ") : "direct"}</span></button>`;
+      list.appendChild(li);
+    });
+  }
+
+  function nowText() {
+    if (!tour.legs.length) return "Nothing to prioritise yet: set a room to 1 or more people.";
+    if (state.progress <= 0) return "Ready at the entry. Press Play to follow the route.";
+    if (state.progress >= tour.total - 0.01) return "Route complete. Back at the entry.";
+    const i = legIndexAt(tour, state.progress), leg = tour.legs[i];
+    const label = leg.to === ENTRY ? "the entry" : `r${leg.to} (P${i + 1}, ${plural(state.counts[leg.to])})`;
+    if (state.progress >= tour.cum[i + 1] - 0.01) return `Arrived at ${label}.`;
+    return `Heading to ${label}${leg.via.length ? " via " + leg.via.map((v) => "r" + v).join(", ") : ""}.`;
+  }
+
+  function renderNow() {
+    const text = nowText();
+    if (text !== state.lastNow) { state.lastNow = text; $("now").textContent = text; renderOrder(); }
+    $("scrub").value = tour.total ? Math.round((state.progress / tour.total) * 1000) : 0;
+    $("play").textContent = state.playing ? "Pause" : state.progress >= tour.total && tour.total ? "Replay" : "Play route";
+    $("play").disabled = !tour.total; $("restart").disabled = !tour.total; $("scrub").disabled = !tour.total;
+  }
+
+  function render() {
+    renderRooms();
+    state.lastNow = "";
+    renderNow();
+    const summary = tour.order.map((id, i) => `P${i + 1} r${id} with ${plural(state.counts[id])}`).join(", ");
+    canvas.setAttribute("aria-label", `Map of ${DATA.regions.length} regions. ` + (summary ? `Visit order: ${summary}.` : "No rooms to prioritise."));
+    draw();
+  }
+
+  /* drawing */
+  function layout() {
+    const dpr = window.devicePixelRatio || 1;
+    const wrap = canvas.parentElement;
+    const availW = Math.max(240, wrap.clientWidth - 20);
+    const aspect = DATA.map.h / DATA.map.w;
+    const availH = Math.max(420, window.innerHeight - 260);
+    const cssH = Math.min(availW * aspect, availH);
+    const cssW = cssH / aspect;
+    canvas.style.width = cssW + "px"; canvas.style.height = cssH + "px";
+    canvas.width = Math.round(cssW * dpr); canvas.height = Math.round(cssH * dpr);
+    view = { k: canvas.width / DATA.map.w, dpr };
+  }
+  const px = (x, y) => [(x + 0.5) * view.k, (y + 0.5) * view.k];
+
+  function strokePath(pts, width, color, alpha) {
+    if (pts.length < 2) return;
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => { const [cx, cy] = px(x, y); i ? ctx.lineTo(cx, cy) : ctx.moveTo(cx, cy); });
+    ctx.globalAlpha = alpha; ctx.lineWidth = width; ctx.strokeStyle = color; ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.stroke(); ctx.globalAlpha = 1;
+  }
+
+  function partialLegPoints(i, p) {
+    const leg = tour.legs[i], upTo = p - tour.cum[i];
+    if (upTo >= leg.len) return leg.pts;
+    const out = [leg.pts[0]];
+    let walked = 0;
+    for (let k = 1; k < leg.pts.length; k++) {
+      const seg = Math.hypot(leg.pts[k][0] - leg.pts[k - 1][0], leg.pts[k][1] - leg.pts[k - 1][1]);
+      if (walked + seg >= upTo) { const t = seg ? (upTo - walked) / seg : 0;
+        out.push([leg.pts[k - 1][0] + (leg.pts[k][0] - leg.pts[k - 1][0]) * t, leg.pts[k - 1][1] + (leg.pts[k][1] - leg.pts[k - 1][1]) * t]); break; }
+      walked += seg; out.push(leg.pts[k]);
+    }
+    return out;
+  }
+
+  function markers() {
+    const ranks = rankOf(), d = view.dpr, out = [];
+    for (const r of DATA.regions) {
+      const c = state.counts[r.id], [x, y] = px(r.x, r.y);
+      let fill, symbol, ink, caption;
+      if (ranks[r.id]) { fill = colorOf(r.id); symbol = "P" + ranks[r.id]; ink = textOn(fill); caption = `r${r.id} · ${plural(c)}`; fill = css(fill); }
+      else if (c === 0) { fill = "#6e6e6e"; symbol = "0"; ink = "#fff"; caption = `r${r.id} · clear`; }
+      else if (c === null) { fill = "#ffffff"; symbol = "?"; ink = "#111"; caption = `r${r.id} · not surveyed`; }
+      else { fill = "#6e6e6e"; symbol = "!"; ink = "#fff"; caption = `r${r.id} · unreachable`; }
+      out.push({ id: r.id, x, y, fill, symbol, ink, caption, rank: ranks[r.id], r: 16 * d });
+    }
+    return out;
+  }
+
+  function draw() {
+    if (!view.k || !canvas.width) return;
+    const d = view.dpr;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = false;
+    if (baseImg.complete && baseImg.naturalWidth) ctx.drawImage(baseImg, 0, 0, canvas.width, canvas.height);
+    if (state.showRooms && overlayImg.complete && overlayImg.naturalWidth) ctx.drawImage(overlayImg, 0, 0, canvas.width, canvas.height);
+
+    if (state.showRoute && tour.legs.length) {
+      tour.legs.forEach((leg) => strokePath(leg.pts, 6 * d, "#ffffff", 0.9));
+      tour.legs.forEach((leg) => strokePath(leg.pts, 3 * d, "#1b57d6", 0.35));
+      tour.legs.forEach((leg, i) => { if (state.progress > tour.cum[i]) {
+        const pts = partialLegPoints(i, state.progress);
+        strokePath(pts, 6 * d, "#ffffff", 1); strokePath(pts, 3.5 * d, "#1b57d6", 1); } });
+    }
+
+    const ms = markers();
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const m of ms) {
+      const visited = m.rank && state.progress >= tour.cum[m.rank] - 0.01 && state.progress > 0;
+      const hot = state.hover === m.id;
+      ctx.beginPath(); ctx.arc(m.x, m.y, m.r + (hot ? 3 * d : 0), 0, Math.PI * 2);
+      ctx.fillStyle = m.fill; ctx.fill();
+      ctx.lineWidth = (visited || hot ? 4 : 2) * d; ctx.strokeStyle = hot ? "#1b57d6" : visited ? "#14963c" : "#111"; ctx.stroke();
+      ctx.font = `700 ${13 * d}px system-ui, sans-serif`; ctx.fillStyle = m.ink; ctx.fillText(m.symbol, m.x, m.y + d * 0.5);
+      ctx.font = `600 ${12 * d}px system-ui, sans-serif`; ctx.lineWidth = 4 * d; ctx.strokeStyle = "#fff"; ctx.fillStyle = "#111";
+      const half = ctx.measureText(m.caption).width / 2 + 4 * d;
+      const lx = Math.max(half, Math.min(canvas.width - half, m.x));
+      ctx.strokeText(m.caption, lx, m.y + m.r + 12 * d); ctx.fillText(m.caption, lx, m.y + m.r + 12 * d);
+    }
+
+    const [ex, ey] = px(DATA.entry.x, DATA.entry.y), s = 11 * d;
+    ctx.fillStyle = "#14963c"; ctx.fillRect(ex - s, ey - s, 2 * s, 2 * s);
+    ctx.lineWidth = 2 * d; ctx.strokeStyle = "#fff"; ctx.strokeRect(ex - s, ey - s, 2 * s, 2 * s);
+    ctx.textAlign = "left"; ctx.font = `700 ${12 * d}px system-ui, sans-serif`; ctx.lineWidth = 4 * d; ctx.strokeStyle = "#fff"; ctx.fillStyle = "#0e6b2b";
+    ctx.strokeText("ENTRY", ex + s + 5 * d, ey); ctx.fillText("ENTRY", ex + s + 5 * d, ey);
+
+    if (tour.total) {
+      const [qx, qy] = px(...positionAt(tour, state.progress));
+      ctx.beginPath(); ctx.arc(qx, qy, 21 * d, 0, Math.PI * 2); ctx.lineWidth = 4 * d; ctx.strokeStyle = "#d72828"; ctx.stroke();
+      ctx.beginPath(); ctx.arc(qx, qy, 4 * d, 0, Math.PI * 2); ctx.fillStyle = "#d72828"; ctx.fill();
+    }
+  }
+
+  /* playback */
+  function frame(ts) {
+    if (!state.playing) return;
+    const dt = state.lastTs ? Math.min(ts - state.lastTs, 100) : 0;
+    state.lastTs = ts;
+    if (ts >= state.dwellUntil) {
+      const before = state.progress;
+      state.progress = Math.min(tour.total, state.progress + (BASE_SPEED * state.speed * dt) / 1000);
+      for (let i = 1; i < tour.cum.length; i++) {
+        if (before < tour.cum[i] - 0.01 && state.progress >= tour.cum[i]) { state.progress = tour.cum[i]; state.dwellUntil = ts + DWELL_MS / state.speed; break; }
+      }
+      if (state.progress >= tour.total) state.playing = false;
+    }
+    renderNow(); draw();
+    if (state.playing) requestAnimationFrame(frame);
+  }
+  function setPlaying(on) {
+    if (on && state.progress >= tour.total - 0.01) state.progress = 0;
+    state.playing = on && tour.total > 0; state.lastTs = 0; state.dwellUntil = 0;
+    renderNow(); draw();
+    if (state.playing) requestAnimationFrame(frame);
+  }
+
+  $("play").addEventListener("click", () => setPlaying(!state.playing));
+  $("restart").addEventListener("click", () => { state.progress = 0; setPlaying(false); });
+  $("scrub").addEventListener("input", (e) => { state.playing = false; state.progress = (Number(e.target.value) / 1000) * tour.total; renderNow(); draw(); });
+  $("speed").addEventListener("change", (e) => { state.speed = Number(e.target.value); });
+  $("showRooms").addEventListener("change", (e) => { state.showRooms = e.target.checked; draw(); });
+  $("showRoute").addEventListener("change", (e) => { state.showRoute = e.target.checked; draw(); });
+  $("order").addEventListener("click", (e) => {
+    const b = e.target.closest(".step"); if (!b) return;
+    state.playing = false; state.progress = tour.cum[Number(b.dataset.i) + 1]; renderNow(); draw();
+  });
+  $("reset").addEventListener("click", () => { state.counts = { ...saved }; persist(); recompute(); });
+  $("exportBtn").addEventListener("click", async () => {
+    const text = JSON.stringify(exportSightings(state.counts, Date.now() / 1000), null, 2);
+    const btn = $("exportBtn"), label = btn.textContent;
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { /* fall through to download */ }
+    if (!ok) {
+      try {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([text], { type: "application/json" })); a.download = "people_memory.json"; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000); ok = true;
+      } catch (e) { /* ignore */ }
+    }
+    btn.textContent = ok ? "Copied" : "Copy failed";
+    setTimeout(() => { btn.textContent = label; }, 1500);
+  });
+
+  function hit(e) {
+    const rect = canvas.getBoundingClientRect(), s = canvas.width / rect.width;
+    const x = (e.clientX - rect.left) * s, y = (e.clientY - rect.top) * s;
+    return markers().find((m) => Math.hypot(m.x - x, m.y - y) <= m.r + 6 * view.dpr);
+  }
+  canvas.addEventListener("mousemove", (e) => {
+    const m = hit(e), id = m ? m.id : null;
+    canvas.style.cursor = m ? "pointer" : "default";
+    if (id !== state.hover) { state.hover = id; renderRooms(); draw(); }
+  });
+  canvas.addEventListener("mouseleave", () => { state.hover = null; renderRooms(); draw(); });
+  canvas.addEventListener("click", (e) => {
+    const m = hit(e); if (!m) return;
+    const li = roomsEl.querySelector(`[data-id="${m.id}"]`);
+    li.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    li.querySelector('button[aria-checked="true"]').focus();
+  });
+  window.addEventListener("resize", () => { layout(); draw(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.code === "Space" && !e.target.closest("button, input, select, textarea")) { e.preventDefault(); setPlaying(!state.playing); }
+  });
+
+  const hash = /#t=([0-9.]+)/.exec(location.hash);
+  layout();
+  if (hash) state.progress = Math.min(1, Number(hash[1])) * tour.total;
+  render();
+}
+
+if (typeof document !== "undefined") init();
+</script>
+</body>
+</html>

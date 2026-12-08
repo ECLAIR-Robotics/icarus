@@ -1,0 +1,109 @@
+{
+  "image": "slam_map.png",
+  "memory": "people_memory.json",
+  "entry_pixel": [
+    50,
+    6
+  ],
+  "entry_region": "r1",
+  "regions": {
+    "r1": {
+      "status": "people",
+      "people": 3,
+      "last_seen": 1796712415.63982,
+      "priority": 4
+    },
+    "r2": {
+      "status": "people",
+      "people": 4,
+      "last_seen": 1796712416.63982,
+      "priority": 5
+    },
+    "r3": {
+      "status": "people",
+      "people": 3,
+      "last_seen": 1796712417.63982,
+      "priority": 3
+    },
+    "r4": {
+      "status": "people",
+      "people": 1,
+      "last_seen": 1796712418.63982,
+      "priority": 1
+    },
+    "r5": {
+      "status": "people",
+      "people": 1,
+      "last_seen": 1796712419.63982,
+      "priority": 2
+    }
+  },
+  "unreachable": [],
+  "tour": [
+    {
+      "visit": 1,
+      "stop": "r4",
+      "priority": 1,
+      "people": 1,
+      "walking_cost": 242.4,
+      "passes_through": [
+        "r2"
+      ],
+      "back_through_already_seen": []
+    },
+    {
+      "visit": 2,
+      "stop": "r5",
+      "priority": 2,
+      "people": 1,
+      "walking_cost": 230.1,
+      "passes_through": [
+        "r2",
+        "r3"
+      ],
+      "back_through_already_seen": [
+        "r2"
+      ]
+    },
+    {
+      "visit": 3,
+      "stop": "r3",
+      "priority": 3,
+      "people": 3,
+      "walking_cost": 81.5,
+      "passes_through": [],
+      "back_through_already_seen": []
+    },
+    {
+      "visit": 4,
+      "stop": "r1",
+      "priority": 4,
+      "people": 3,
+      "walking_cost": 208.5,
+      "passes_through": [
+        "r2"
+      ],
+      "back_through_already_seen": [
+        "r2"
+      ]
+    },
+    {
+      "visit": 5,
+      "stop": "r2",
+      "priority": 5,
+      "people": 4,
+      "walking_cost": 91.0,
+      "passes_through": [],
+      "back_through_already_seen": []
+    },
+    {
+      "visit": 6,
+      "stop": "ENTRY",
+      "priority": null,
+      "people": null,
+      "walking_cost": 213.1,
+      "passes_through": [],
+      "back_through_already_seen": []
+    }
+  ]
+}

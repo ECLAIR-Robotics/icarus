@@ -18,3 +18,4 @@ docker/.env
 mjwarp/logs/
 
 nav/
+.cache/
