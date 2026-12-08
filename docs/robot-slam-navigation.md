@@ -57,6 +57,48 @@ and on `/icarus/slam_navigation/status`. The common ones are another owner of
 `map -> odom` still active (re-enter mapping mode from the app and retry) and
 no `/map` (check `ros2 topic hz /scan`).
 
+## Showing it in Foxglove
+
+`foxglove/icarus-slam.json` is a ready-made layout. In Foxglove Studio:
+**Layout menu → Import from file…** → pick that file, then connect with
+**Open connection → Foxglove WebSocket → `ws://localhost:8765`** (sim) or
+`ws://<robot>:8765`.
+
+It opens four panels:
+
+| Panel | Shows |
+|---|---|
+| 3D, frame `map` | `/map` (the live SLAM map), `/scan`, `/navigation/plan`, `/local_plan`, TF |
+| Raw Messages | `/nav/current_mode` — stays `mapping` |
+| Raw Messages | `/icarus/slam_navigation/status` — reads `active` |
+| Log | the supervisor's own log lines |
+
+The two Raw Messages panels are the point: `mapping` and `active` at the same
+time is the thing stock Innate cannot do. The 3D panel's click-to-publish tool
+is already pointed at `/goal_pose`, so a **Publish → Pose** click sends a goal
+through the supervisor's relay.
+
+If the import is refused by your Foxglove version, build it by hand: a 3D panel
+with display frame `map` and those topics enabled, plus Raw Messages on the two
+topics above.
+
+### Driving the demo
+
+`slam_demo` performs the whole sequence hands-free, narrating each step so you
+can talk over it:
+
+```bash
+ros2 run icarus slam_demo                      # explore, then 2 goals
+ros2 run icarus slam_demo --ros-args -p goals:=1 -p explore:=false
+```
+
+It teleops the robot to grow the map, then picks goals from mapped free space
+and sends them on `/goal_pose`, reporting how many poses Nav2 planned. Run it
+in a second shell while `slam_navigation.launch.py` holds the stack up.
+
+**On the robot, this drives the real base.** Keep the stop within reach and run
+it in a clear area; `explore:=false` skips the teleop phase and only sends goals.
+
 ## Trying it in the simulator first
 
 Innate's simulator runs the same `mars_nav` stack, so the whole sequence can be
